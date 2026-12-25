@@ -219,7 +219,7 @@ func TestRetryImportNeedsTheCreator(t *testing.T) {
 		m.EXPECT().GetImportImageByImageID(gomock.Any(), int32(5)).Return(
 			&model.ImageImportJob{ID: 9, ImageID: 5, SrcTag: "src:tag", DstName: "dst:tag", Os: "linux", Arch: "amd64"}, nil)
 		if tc.allowed {
-			m.EXPECT().UpdateImport(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Times(2).Return(true, nil)
+			m.EXPECT().UpdateImport(gomock.Any(), gomock.Any(), gomock.Any(), common.ImageImportingStatus).Return(true, nil)
 		}
 		_, err := ownerHandler(t, m).retryDispatchImportImageJob(
 			ownerCtx(t, tc.id, tc.name, http.MethodPut, "", gin.Params{{Key: "id", Value: "5"}}))
@@ -227,55 +227,65 @@ func TestRetryImportNeedsTheCreator(t *testing.T) {
 	}
 }
 
-// A retry takes the import off its previous job before it starts a new one, and puts it back when none is started. It
-// starts none when another request changed the import first.
-func TestRetryImportReservesTheImport(t *testing.T) {
+// A retry stops the job it replaces. When it cannot be recorded, because another request changed the import, it stops the
+// job it started. A retry that starts no job changes nothing.
+func TestRetryImportLeavesOneJob(t *testing.T) {
 	down := errors.New("down")
-	reserve := []string{"old-job", "", common.ImageImportPendingStatus}
-	restore := []string{"", "old-job", common.ImageImportFailedStatus}
 	for _, tc := range []struct {
-		name     string
-		results  []any
-		dispatch error
-		moves    [][]string
-		conflict bool
+		name          string
+		dispatch, err error
+		recorded      bool
+		left          string
 	}{
-		{name: "retried", results: []any{true, true}, moves: [][]string{reserve, {"", "new", common.ImageImportingStatus}}},
-		{name: "changed before", results: []any{false}, moves: [][]string{reserve}, conflict: true},
-		{name: "not reserved", results: []any{down}, moves: [][]string{reserve}},
-		{name: "no job", results: []any{true, true}, dispatch: down, moves: [][]string{reserve, restore}},
-		{name: "no job and not restored", results: []any{true, down}, dispatch: down, moves: [][]string{reserve, restore}},
+		{name: "retried", recorded: true, left: "imptimg-5-"},
+		{name: "changed", left: "old-job"},
+		{name: "not recorded", err: down, left: "old-job"},
+		{name: "not started", dispatch: down, left: "old-job"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			m := mock_client.NewMockInterface(gomock.NewController(t))
 			m.EXPECT().GetImage(gomock.Any(), int32(5)).
 				Return(&model.Image{ID: 5, Status: common.ImageImportFailedStatus, CreatedByID: aliceId}, nil)
-			m.EXPECT().GetImportImageByImageID(gomock.Any(), int32(5)).
-				Return(&model.ImageImportJob{ID: 9, ImageID: 5, JobName: "old-job", SrcTag: "src:tag", DstName: "dst:tag"}, nil)
-			var moves [][]string
-			m.EXPECT().UpdateImport(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Times(len(tc.results)).DoAndReturn(
-				func(_ context.Context, job *model.ImageImportJob, jobName, status string) (bool, error) {
-					if strings.HasPrefix(jobName, "imptimg-5-") {
-						jobName = "new"
-					}
-					moves = append(moves, []string{job.JobName, jobName, status})
-					err, _ := tc.results[len(moves)-1].(error)
-					return tc.results[len(moves)-1] == true, err
-				})
+			job := &model.ImageImportJob{ID: 9, ImageID: 5, JobName: "old-job", SrcTag: "src:tag", DstName: "dst:tag"}
+			m.EXPECT().GetImportImageByImageID(gomock.Any(), int32(5)).Return(job, nil)
+			if tc.dispatch == nil {
+				m.EXPECT().UpdateImport(gomock.Any(), job, gomock.Not("old-job"), common.ImageImportingStatus).Return(tc.recorded, tc.err)
+			}
 			h := ownerHandler(t, m)
-			started := 0
+			require.NoError(t, h.Create(t.Context(), &batchv1.Job{ObjectMeta: metav1.ObjectMeta{Name: "old-job", Namespace: common.PrimusSafeNamespace}}))
 			h.Client = interceptor.NewClient(h.Client.(ctrlclient.WithWatch), interceptor.Funcs{
-				Create: func(context.Context, ctrlclient.WithWatch, ctrlclient.Object, ...ctrlclient.CreateOption) error {
-					started++
-					return tc.dispatch
+				Create: func(ctx context.Context, c ctrlclient.WithWatch, obj ctrlclient.Object, opts ...ctrlclient.CreateOption) error {
+					if tc.dispatch != nil {
+						return tc.dispatch
+					}
+					return c.Create(ctx, obj, opts...)
 				}})
 			_, err := h.retryDispatchImportImageJob(ownerCtx(t, aliceId, aliceName, http.MethodPut, "", gin.Params{{Key: "id", Value: "5"}}))
-			require.Equal(t, tc.moves, moves)
-			require.Equal(t, len(tc.moves)-1, started)
-			require.Equal(t, tc.name == "retried", err == nil, "%v", err)
-			require.Equal(t, tc.conflict, apierrors.IsConflict(err), "%v", err)
+			require.Equal(t, tc.recorded, err == nil, "%v", err)
+			require.Equal(t, tc.name == "changed", apierrors.IsConflict(err), "%v", err)
+			jobs := &batchv1.JobList{}
+			require.NoError(t, h.List(t.Context(), jobs))
+			require.Len(t, jobs.Items, 1)
+			require.True(t, strings.HasPrefix(jobs.Items[0].Name, tc.left), jobs.Items[0].Name)
 		})
 	}
+}
+
+// A job that cannot be deleted does not fail the retry that replaces it.
+func TestDeleteImportJobIsBestEffort(t *testing.T) {
+	h := ownerHandler(t, nil)
+	deleted := []string{}
+	h.Client = interceptor.NewClient(h.Client.(ctrlclient.WithWatch), interceptor.Funcs{
+		Delete: func(ctx context.Context, _ ctrlclient.WithWatch, obj ctrlclient.Object, _ ...ctrlclient.DeleteOption) error {
+			deleted = append(deleted, obj.GetName())
+			require.NoError(t, ctx.Err(), "the end of the request does not stop it")
+			return errors.New("down")
+		}})
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	h.deleteImportJob(ctx, "")
+	h.deleteImportJob(ctx, "old-job")
+	require.Equal(t, []string{"old-job"}, deleted)
 }
 
 // An import whose job record cannot be read is not retried.
@@ -354,12 +364,14 @@ func TestImportOverAFailedImport(t *testing.T) {
 		status    string
 		job       *batchv1.JobStatus
 		raced     bool
+		reserved  bool
 		takenOver bool
 	}{
 		{name: "the job is gone", status: common.ImageImportFailedStatus, takenOver: true},
 		{name: "the job failed", status: common.ImageImportFailedStatus, job: &failed, takenOver: true},
 		{name: "the job retries", status: common.ImageImportFailedStatus, job: &batchv1.JobStatus{Failed: 1}},
 		{name: "another import was first", status: common.ImageImportFailedStatus, raced: true},
+		{name: "another import has the record", status: common.ImageImportFailedStatus, reserved: true},
 		{name: "importing", status: common.ImageImportingStatus},
 		{name: "ready", status: common.ImageImportReadyStatus},
 	} {
@@ -373,8 +385,11 @@ func TestImportOverAFailedImport(t *testing.T) {
 			exist := &model.Image{ID: 7, Status: tc.status, CreatedByID: aliceId, SecretID: aliceSecret}
 			m.EXPECT().GetImage(gomock.Any(), int32(7)).Return(exist, nil)
 			if tc.status == common.ImageImportFailedStatus {
-				m.EXPECT().GetImportImageByImageID(gomock.Any(), int32(7)).
-					Return(&model.ImageImportJob{ID: 9, ImageID: 7, JobName: "old-job", Log: "denied"}, nil)
+				job := &model.ImageImportJob{ID: 9, ImageID: 7, JobName: "old-job", Log: "denied"}
+				if tc.reserved {
+					job.JobName = ""
+				}
+				m.EXPECT().GetImportImageByImageID(gomock.Any(), int32(7)).Return(job, nil)
 			}
 			if tc.takenOver || tc.raced {
 				m.EXPECT().TakeOverFailedImport(gomock.Any(), gomock.Any(), gomock.Any(), "old-job").DoAndReturn(
@@ -446,6 +461,8 @@ func TestImportANewImage(t *testing.T) {
 	m.EXPECT().UpdateImport(gomock.Any(), gomock.Any(), gomock.Not(""), common.ImageImportingStatus).Return(false, nil)
 	_, err = importApp(t, h, m, host, nil)
 	require.True(t, apierrors.IsConflict(err), "the image is deleted meanwhile: %v", err)
+	require.NoError(t, h.List(t.Context(), jobs))
+	require.Len(t, jobs.Items, 1, "the job of the deleted image is stopped")
 
 	m.EXPECT().UpsertImage(gomock.Any(), gomock.Any()).DoAndReturn(func(context.Context, *model.Image) error {
 		m.EXPECT().GetImageByTag(gomock.Any(), "harbor/sync/team/app:v1").Return(&model.Image{ID: 7}, nil)

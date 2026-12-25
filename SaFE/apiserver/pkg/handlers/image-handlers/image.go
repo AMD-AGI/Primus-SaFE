@@ -147,17 +147,7 @@ func (h *ImageHandler) cleanupImportedImage(ctx context.Context, image *model.Im
 	}
 
 	// Cancel any in-flight import Job.
-	if importJob.JobName != "" {
-		job := &batchv1.Job{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:      importJob.JobName,
-				Namespace: common.PrimusSafeNamespace,
-			},
-		}
-		if err := h.Client.Delete(ctx, job, client.PropagationPolicy(metav1.DeletePropagationBackground)); err != nil && !apierrors.IsNotFound(err) {
-			klog.ErrorS(err, "best-effort import job delete failed", "job", importJob.JobName)
-		}
-	}
+	h.deleteImportJob(ctx, importJob.JobName)
 
 	// Remove the import job DB record so no orphan row survives the deleted image.
 	if err := h.dbClient.DeleteImageImportJob(ctx, importJob.ID); err != nil {
@@ -822,25 +812,38 @@ func (h *ImageHandler) importImage(c *gin.Context) (interface{}, error) {
 	}
 
 	// Update status to importing
-	if err := h.moveImport(c, importImageInfo, job.Name, common.ImageImportingStatus); err != nil {
+	if err := h.startImport(c, importImageInfo, job.Name); err != nil {
 		return nil, err
 	}
 
 	return &ImportImageResponse{}, nil
 }
 
-// moveImport points an import to the Kubernetes Job jobName, empty while none is started, and sets the status of its
-// image. It is a conflict when the image was deleted, or its import changed, after job was read.
-func (h *ImageHandler) moveImport(ctx context.Context, job *model.ImageImportJob, jobName, status string) error {
-	moved, err := h.dbClient.UpdateImport(ctx, job, jobName, status)
+// startImport records the dispatched Kubernetes Job jobName as the one that imports the image. It stops that Job and
+// returns a conflict when the image was deleted, or its import changed, after job was read.
+func (h *ImageHandler) startImport(ctx context.Context, job *model.ImageImportJob, jobName string) error {
+	started, err := h.dbClient.UpdateImport(ctx, job, jobName, common.ImageImportingStatus)
+	if err == nil && !started {
+		err = imageChanged()
+	}
 	if err != nil {
-		return err
+		h.deleteImportJob(ctx, jobName)
 	}
-	if !moved {
-		return imageChanged()
+	return err
+}
+
+// deleteImportJob deletes the Kubernetes Job of an import and its pods. It is best-effort, and goes on when the request
+// that ctx belongs to ends.
+func (h *ImageHandler) deleteImportJob(ctx context.Context, name string) {
+	if name == "" {
+		return
 	}
-	job.JobName = jobName
-	return nil
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer cancel()
+	job := &batchv1.Job{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: common.PrimusSafeNamespace}}
+	if err := h.Client.Delete(ctx, job, client.PropagationPolicy(metav1.DeletePropagationBackground)); err != nil && !apierrors.IsNotFound(err) {
+		klog.ErrorS(err, "best-effort import job delete failed", "job", name)
+	}
 }
 
 // imageChanged is the error of an operation on an image that another request changed meanwhile.
@@ -882,7 +885,8 @@ func (h *ImageHandler) takeOverFailedImport(ctx context.Context, id int32, image
 		return false, err
 	}
 	failedJob, err := h.dbClient.GetImportImageByImageID(ctx, id)
-	if err != nil || failedJob == nil {
+	// Without a job name, another import has just taken the record over
+	if err != nil || failedJob == nil || failedJob.JobName == "" {
 		return false, err
 	}
 	if failed, err := h.importJobFailed(ctx, failedJob.JobName); err != nil || !failed {
@@ -971,19 +975,16 @@ func (h *ImageHandler) retryDispatchImportImageJob(c *gin.Context) (interface{},
 		}
 	}
 
-	// A pending import is not taken over, and without its job name the previous job no longer reports on it
-	previousJob := importImage.JobName
-	if err := h.moveImport(c, importImage, "", common.ImageImportPendingStatus); err != nil {
-		return nil, err
-	}
 	job, err := h.dispatchImportImageJob(c, existImage, importImage, userSecret)
 	if err != nil {
-		if restoreErr := h.moveImport(c, importImage, previousJob, existImage.Status); restoreErr != nil {
-			klog.ErrorS(restoreErr, "failed to restore the import after a failed retry", "imageId", id)
-		}
 		return nil, err
 	}
-	return nil, h.moveImport(c, importImage, job.Name, common.ImageImportingStatus)
+	if err := h.startImport(c, importImage, job.Name); err != nil {
+		return nil, err
+	}
+	// The new job replaces the previous one, which may still run
+	h.deleteImportJob(c, importImage.JobName)
+	return nil, nil
 }
 
 // dispatchImportImageJob creates and submits a Kubernetes Job to import an image.

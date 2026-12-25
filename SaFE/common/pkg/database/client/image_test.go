@@ -124,3 +124,15 @@ func TestDeleteImageOfTheCreator(t *testing.T) {
 	require.ErrorContains(t, err, "down")
 	require.NoError(t, mock.ExpectationsWereMet())
 }
+
+// The progress of an import changes its layers only, while the import has the job name it was read with.
+func TestUpdateImageImportJobStoresTheLayers(t *testing.T) {
+	c, mock := newMockClient(t)
+	job := &model.ImageImportJob{ID: 9, SrcTag: "src:tag", JobName: "job-1", Layer: model.ExtType{"sha256:a": 1}}
+	query := `UPDATE "image_import_job" SET "layer"=\$1 WHERE id = \$2 AND job_name = \$3`
+	mock.ExpectExec(query).WithArgs(sqlmock.AnyArg(), 9, "job-1").WillReturnResult(sqlmock.NewResult(0, 1))
+	require.NoError(t, c.UpdateImageImportJob(t.Context(), job))
+	mock.ExpectExec(query).WillReturnError(errors.New("down"))
+	require.ErrorContains(t, c.UpdateImageImportJob(t.Context(), job), "down")
+	require.NoError(t, mock.ExpectationsWereMet())
+}

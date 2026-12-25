@@ -921,7 +921,7 @@ func TestRetryDispatchImportImageJobSuccess(t *testing.T) {
 	m.EXPECT().GetImage(gomock.Any(), int32(5)).Return(&model.Image{ID: 5, CreatedByID: "u1"}, nil)
 	m.EXPECT().GetImportImageByImageID(gomock.Any(), int32(5)).
 		Return(&model.ImageImportJob{ID: 9, ImageID: 5, SrcTag: "src:tag", DstName: "dst:tag", Os: "linux", Arch: "amd64"}, nil)
-	m.EXPECT().UpdateImport(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Times(2).Return(true, nil)
+	m.EXPECT().UpdateImport(gomock.Any(), gomock.Any(), gomock.Any(), common.ImageImportingStatus).Return(true, nil)
 
 	h := importJobHandler(t, m)
 	c := ginCtx(t, http.MethodPut, "", gin.Params{{Key: "id", Value: "5"}})

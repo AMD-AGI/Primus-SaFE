@@ -90,9 +90,10 @@ func (c *Client) GetImportImageByImageID(ctx context.Context, imageID int32) (*m
 	return item, nil
 }
 
-// UpdateImageImportJob updates the specified resource.
+// UpdateImageImportJob stores the layers of job, the progress of an import, while the import has the job name of job.
 func (c *Client) UpdateImageImportJob(ctx context.Context, job *model.ImageImportJob) error {
-	err := dal.Use(c.gorm).ImageImportJob.WithContext(ctx).Save(job)
+	err := c.gorm.WithContext(ctx).Model(&model.ImageImportJob{}).Where("id = ? AND job_name = ?", job.ID, job.JobName).
+		Select("layer").Updates(job).Error
 	if err != nil {
 		return fmt.Errorf("failed to update image import job %v: %w", job, err)
 	}
