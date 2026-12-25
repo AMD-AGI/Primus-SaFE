@@ -391,7 +391,7 @@ func checkKeyDirectories(ctx context.Context, clientSet kubernetes.Interface, us
 	if err != nil {
 		return err
 	}
-	if pod.CreationTimestamp.Before(&workload.CreationTimestamp) {
+	if v1.GetLabel(pod, v1.WorkloadUidLabel) != string(workload.UID) {
 		return commonerrors.NewForbidden("the API key is limited to directories: the pod is of an earlier run of the workload")
 	}
 	return nil

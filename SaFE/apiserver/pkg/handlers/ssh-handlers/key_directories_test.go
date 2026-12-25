@@ -10,7 +10,6 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
 	"github.com/AMD-AIG-AIMA/SAFE/apiserver/pkg/extauth"
@@ -43,7 +42,7 @@ func TestWebShellWithKeyDirectories(t *testing.T) {
 			v1.SetAnnotation(w, v1.WorkloadDirectoryKeyAnnotation, v1.TrueStr)
 			w.Spec.Hostpath = tt.hostpath
 			if tt.resumed {
-				w.CreationTimestamp = metav1.Now()
+				w.UID = "the-run-after"
 			}
 			require.NoError(t, f.h.Update(t.Context(), w))
 			f.requestContext = func(ctx context.Context) context.Context { return extauth.WithKeyDirectories(ctx, tt.dirs) }

@@ -1236,6 +1236,8 @@ func TestWorkloadValidateImmutableFields(t *testing.T) {
 	v1.SetAnnotation(readOnly, v1.WorkloadHostPathReadOnlyAnnotation, `["/a"]`)
 	assert.ErrorContains(t, v.validateImmutableFields(readOnly, validWorkload()), v1.WorkloadHostPathReadOnlyAnnotation)
 	assert.ErrorContains(t, v.validateImmutableFields(validWorkload(), readOnly), v1.WorkloadHostPathReadOnlyAnnotation)
+	v1.SetAnnotation(readOnly, v1.WorkloadHostPathReadOnlyAnnotation, "")
+	assert.ErrorContains(t, v.validateImmutableFields(readOnly, validWorkload()), v1.WorkloadHostPathReadOnlyAnnotation)
 	// The mark of a directory key only opens the workload to such keys, so it can be taken off.
 	key := validWorkload()
 	v1.SetAnnotation(key, v1.WorkloadDirectoryKeyAnnotation, v1.TrueStr)
