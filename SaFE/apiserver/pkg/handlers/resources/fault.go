@@ -7,12 +7,15 @@ package resources
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"strings"
+	"time"
 
 	sqrl "github.com/Masterminds/squirrel"
 	"github.com/gin-gonic/gin"
 	"github.com/gin-gonic/gin/binding"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/klog/v2"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -24,7 +27,13 @@ import (
 	dbclient "github.com/AMD-AIG-AIMA/SAFE/common/pkg/database/client"
 	dbutils "github.com/AMD-AIG-AIMA/SAFE/common/pkg/database/utils"
 	commonerrors "github.com/AMD-AIG-AIMA/SAFE/common/pkg/errors"
+	commonfaults "github.com/AMD-AIG-AIMA/SAFE/common/pkg/faults"
 )
+
+// GetFault returns one fault with its alerts, also after it has ended.
+func (h *Handler) GetFault(c *gin.Context) {
+	handle(c, h.getFault)
+}
 
 // ListFault handles the listing of fault records.
 // It authorizes the request, parses query parameters, and retrieves fault records from the database.
@@ -94,51 +103,131 @@ func (h *Handler) deleteFault(c *gin.Context) (interface{}, error) {
 	if !commonconfig.IsDBEnable() {
 		return nil, commonerrors.NewInternalError("the database function is not enabled")
 	}
-	_, err := h.stopFault(c)
+	if err := h.authorizeFaultDelete(c); err != nil {
+		return nil, err
+	}
+	ctx := c.Request.Context()
+	id := c.GetString(common.Name)
+	fault, err := h.faultByUid(ctx, id)
 	if err != nil {
 		return nil, err
 	}
-
-	id := c.GetString(common.Name)
-	err = h.dbClient.DeleteFault(c.Request.Context(), id)
-	if err != nil {
+	if fault != nil {
+		// Deleted now, its alerts would make it again.
+		if fault.IsFromAlerts() && fault.Status.RecoveredAt == nil && fault.DeletionTimestamp.IsZero() {
+			return nil, commonerrors.NewConflict("the alerts of the fault have not resolved; stop it instead")
+		}
+		if err = h.Delete(ctx, fault); client.IgnoreNotFound(err) != nil {
+			return nil, err
+		}
+		klog.Infof("delete admin fault %s", id)
+	}
+	if err = h.dbClient.DeleteFault(ctx, id); err != nil {
 		return nil, err
 	}
 	klog.Infof("delete fault from db %s", id)
 	return nil, nil
 }
 
-// stopFault removes a fault resource from the k8s cluster.
-// It performs authorization checks, lists all fault resources, finds the one matching the given ID,
-// and deletes it from the cluster. Returns nil on successful deletion
+// stopFault ends the isolation of a fault: it removes the fault resource from the k8s cluster, or keeps it without its
+// action while the alerts that made it have not resolved (see endFault). One that is gone already is stopped.
 func (h *Handler) stopFault(c *gin.Context) (interface{}, error) {
+	if err := h.authorizeFaultDelete(c); err != nil {
+		return nil, err
+	}
 	ctx := c.Request.Context()
-	if err := h.accessController.Authorize(authority.AccessInput{
-		Context:      ctx,
+	id := c.GetString(common.Name)
+	fault, err := h.faultByUid(ctx, id)
+	if err != nil || fault == nil {
+		return nil, err
+	}
+	if _, err = h.getAndSetUsername(c); err != nil {
+		return nil, err
+	}
+	return nil, h.endFault(ctx, fault, c.GetString(common.UserName))
+}
+
+// authorizeFaultDelete checks that the user may stop and delete faults.
+func (h *Handler) authorizeFaultDelete(c *gin.Context) error {
+	return h.accessController.Authorize(authority.AccessInput{
+		Context:      c.Request.Context(),
 		ResourceKind: v1.FaultKind,
 		Verb:         v1.DeleteVerb,
 		UserId:       c.GetString(common.UserId),
-	}); err != nil {
+	})
+}
+
+// faultByUid finds the fault resource with a uid, nil when it is gone.
+func (h *Handler) faultByUid(ctx context.Context, uid string) (*v1.Fault, error) {
+	faultList := &v1.FaultList{}
+	if err := h.List(ctx, faultList); err != nil {
 		return nil, err
 	}
+	for i := range faultList.Items {
+		if string(faultList.Items[i].UID) == uid {
+			return &faultList.Items[i], nil
+		}
+	}
+	return nil, nil
+}
 
-	id := c.GetString(common.Name)
-	faultList := &v1.FaultList{}
-	err := h.List(ctx, faultList)
+// endFault releases the node of a fault for a user. The fault is deleted, whose finalizer removes the taint. One from
+// alerts that have not resolved is kept without its action instead, which removes the taint too: deleted, they would
+// make it again and isolate the node within half a minute. resource-manager deletes it once they resolve.
+func (h *Handler) endFault(ctx context.Context, fault *v1.Fault, userName string) error {
+	if !fault.IsFromAlerts() || fault.Status.RecoveredAt != nil || !fault.DeletionTimestamp.IsZero() {
+		if err := h.Delete(ctx, fault); client.IgnoreNotFound(err) != nil {
+			return err
+		}
+		klog.Infof("delete admin fault %s", fault.UID)
+		return nil
+	}
+	if fault.Spec.NotIsolatedReason == v1.FaultStopped {
+		return nil
+	}
+	stopped := fault.DeepCopy()
+	now := metav1.NewTime(time.Now().UTC().Truncate(time.Second))
+	stopped.Spec.Action, stopped.Spec.NotIsolatedReason = "", v1.FaultStopped
+	stopped.Spec.StoppedBy, stopped.Spec.StoppedAt = userName, &now
+	if err := h.Patch(ctx, stopped, client.MergeFrom(fault)); client.IgnoreNotFound(err) != nil {
+		return err
+	}
+	klog.Infof("stop admin fault %s, user: %s", fault.UID, userName)
+	return nil
+}
+
+// getFault reads one fault from the database, which keeps the ended ones.
+func (h *Handler) getFault(c *gin.Context) (interface{}, error) {
+	if err := h.requireSystemAdminRead(c); err != nil {
+		return nil, err
+	}
+	if !commonconfig.IsDBEnable() {
+		return nil, commonerrors.NewInternalError("the database function is not enabled")
+	}
+	fault, err := h.dbClient.GetFault(c.Request.Context(), c.GetString(common.Name))
 	if err != nil {
 		return nil, err
 	}
-	for _, item := range faultList.Items {
-		if string(item.UID) != id {
-			continue
-		}
-		if err = h.Delete(ctx, &item); err != nil {
-			return nil, err
-		}
-		break
+	return cvtToFaultDetail(fault), nil
+}
+
+// faultOfAlert is the latest fault a rule's alert is part of, nil without one.
+func (h *Handler) faultOfAlert(ctx context.Context, alertId, cluster, rule string) (*view.AlertFaultRef, error) {
+	dbTags := dbclient.GetFaultFieldTags()
+	raw, err := json.Marshal(alertId)
+	if err != nil {
+		return nil, err
 	}
-	klog.Infof("delete admin fault %s", id)
-	return nil, nil
+	faults, err := h.dbClient.SelectFaults(ctx, sqrl.And{
+		sqrl.Eq{dbclient.GetFieldTag(dbTags, "Cluster"): cluster},
+		sqrl.Eq{dbclient.GetFieldTag(dbTags, "Source"): v1.FaultSourceAlert},
+		sqrl.Eq{dbclient.GetFieldTag(dbTags, "MonitorId"): commonfaults.AlertMonitorId(rule)},
+		sqrl.Expr("detail::jsonb->'alerts' @> ?::jsonb", fmt.Sprintf(`[{"id":%s}]`, raw)),
+	}, buildOrderBy(dbclient.GetFieldTag(dbTags, "CreationTime"), dbclient.DESC, dbTags), 1, 0)
+	if err != nil || len(faults) == 0 {
+		return nil, err
+	}
+	return &view.AlertFaultRef{ID: faults[0].Uid, State: faultState(faults[0], commonfaults.DecodeDetail(dbutils.ParseNullString(faults[0].Detail)))}, nil
 }
 
 // getAdminFault retrieves a fault resource by ID from the k8s cluster.
@@ -201,16 +290,85 @@ func cvtToListFaultSql(query *view.ListFaultRequest) (sqrl.Sqlizer, []string) {
 			dbclient.GetFieldTag(dbTags, "Node"): fmt.Sprintf("%%%s%%", nodeId)})
 	}
 	if query.OnlyOpen {
-		dbSql = append(dbSql, sqrl.Eq{dbclient.GetFieldTag(dbTags, "DeletionTime"): nil})
+		// One a person stopped is over for them, though it stays until its alerts resolve.
+		dbSql = append(dbSql, sqrl.Eq{dbclient.GetFieldTag(dbTags, "DeletionTime"): nil},
+			sqrl.NotEq{faultStateSQL: view.FaultStateClosed})
+	}
+	source := dbclient.GetFieldTag(dbTags, "Source")
+	switch query.Source {
+	case v1.FaultSourceAlert:
+		dbSql = append(dbSql, sqrl.Eq{source: v1.FaultSourceAlert})
+	case view.FaultSourceCondition:
+		dbSql = append(dbSql, sqrl.Expr("COALESCE("+source+", '') <> ?", v1.FaultSourceAlert))
+	}
+	if states := splitList(query.State); len(states) > 0 {
+		dbSql = append(dbSql, sqrl.Eq{faultStateSQL: states})
+	}
+	if severities := splitList(query.Severity); len(severities) > 0 {
+		dbSql = append(dbSql, sqrl.Eq{dbclient.GetFieldTag(dbTags, "Severity"): severities})
+	}
+	if rule := strings.TrimSpace(query.Rule); rule != "" {
+		dbSql = append(dbSql, sqrl.Eq{source: v1.FaultSourceAlert}, sqrl.Eq{monitorId: commonfaults.AlertMonitorId(rule)})
 	}
 	orderBy := buildOrderBy(query.SortBy, query.Order, dbTags)
 	return dbSql, orderBy
 }
 
+// faultStateSQL is faultState as an expression of the fault table.
+const faultStateSQL = `(CASE WHEN detail::jsonb->>'notIsolatedReason' = 'Stopped' THEN 'Closed' WHEN deletion_time IS NOT NULL THEN 'Resolved' ` +
+	`WHEN detail::jsonb->>'recoveredAt' IS NOT NULL THEN 'Recovering' ELSE 'Open' END)`
+
+// faultState is the state of a fault: Closed once a person stopped it, whether or not its alerts have resolved since.
+func faultState(f *dbclient.Fault, d commonfaults.Detail) string {
+	switch {
+	case d.NotIsolatedReason == v1.FaultStopped:
+		return view.FaultStateClosed
+	case f.DeletionTime.Valid:
+		return view.FaultStateResolved
+	case d.RecoveredAt != nil:
+		return view.FaultStateRecovering
+	}
+	return view.FaultStateOpen
+}
+
+// splitList splits a comma-separated parameter, without its empty parts.
+func splitList(s string) []string {
+	var out []string
+	for _, v := range strings.Split(s, ",") {
+		if v = strings.TrimSpace(v); v != "" {
+			out = append(out, v)
+		}
+	}
+	return out
+}
+
+// cvtToFaultDetail converts a database fault record to its detail.
+func cvtToFaultDetail(f *dbclient.Fault) view.FaultDetail {
+	d := commonfaults.DecodeDetail(dbutils.ParseNullString(f.Detail))
+	detail := view.FaultDetail{FaultResponseItem: cvtToFaultResponseItem(f), Alerts: []view.FaultAlertItem{},
+		AutoRepair: f.IsAutoRepaired, StoppedBy: d.StoppedBy}
+	for _, a := range d.Alerts {
+		item := view.FaultAlertItem{AlertID: a.ID, StartsAt: formatTime(a.StartsAt.Time), Stale: a.Stale}
+		if a.ResolvedAt != nil {
+			ends := formatTime(a.ResolvedAt.Time)
+			item.EndsAt = &ends
+		}
+		detail.Alerts = append(detail.Alerts, item)
+	}
+	if d.RecoveredAt != nil {
+		detail.RecoveringSince = formatTime(d.RecoveredAt.Time)
+	}
+	if d.StoppedAt != nil {
+		detail.StoppedTime = formatTime(d.StoppedAt.Time)
+	}
+	return detail
+}
+
 // cvtToFaultResponseItem converts a database fault record to a response item format.
 // Maps database fields to the appropriate response structure.
 func cvtToFaultResponseItem(f *dbclient.Fault) view.FaultResponseItem {
-	return view.FaultResponseItem{
+	d := commonfaults.DecodeDetail(dbutils.ParseNullString(f.Detail))
+	item := view.FaultResponseItem{
 		ID:           f.Uid,
 		NodeId:       dbutils.ParseNullString(f.Node),
 		MonitorId:    f.MonitorId,
@@ -220,5 +378,15 @@ func cvtToFaultResponseItem(f *dbclient.Fault) view.FaultResponseItem {
 		ClusterId:    dbutils.ParseNullString(f.Cluster),
 		CreationTime: dbutils.ParseNullTimeToString(f.CreationTime),
 		DeletionTime: dbutils.ParseNullTimeToString(f.DeletionTime),
+		Source:       view.FaultSourceCondition,
+		State:        faultState(f, d),
 	}
+	// The table keeps the action of a fault that was stopped, which isolates nothing any more.
+	item.Isolated = strings.Contains(item.Action, common.TaintAction) && d.NotIsolatedReason == "" && !f.DeletionTime.Valid
+	if dbutils.ParseNullString(f.Source) == v1.FaultSourceAlert {
+		item.Source, item.Rule = v1.FaultSourceAlert, commonfaults.RuleOfMonitorId(f.MonitorId)
+		item.Severity = dbutils.ParseNullString(f.Severity)
+		item.NotIsolatedReason, item.AlertCount = d.NotIsolatedReason, int(d.AlertCount)
+	}
+	return item
 }

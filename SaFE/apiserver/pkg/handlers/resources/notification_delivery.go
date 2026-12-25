@@ -83,6 +83,7 @@ func cvtToDeliveryItem(n *dbmodel.Notification) view.NotificationDeliveryItem {
 	item.StatusCode, item.Attempts = number(n.Data["statusCode"]), number(n.Data["attempts"])
 	item.Recipient = strings.Join(stringList(n.Data["recipients"]), ", ")
 	item.MergedAlerts = stringList(n.Data["alerts"])
+	item.FaultID, _ = n.Data["faultId"].(string)
 	return item
 }
 

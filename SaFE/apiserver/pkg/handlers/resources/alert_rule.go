@@ -6,6 +6,7 @@
 package resources
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"fmt"
@@ -26,6 +27,7 @@ import (
 	apiutils "github.com/AMD-AIG-AIMA/SAFE/apiserver/pkg/utils"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/common"
 	commonerrors "github.com/AMD-AIG-AIMA/SAFE/common/pkg/errors"
+	commonfaults "github.com/AMD-AIG-AIMA/SAFE/common/pkg/faults"
 	"github.com/AMD-AIG-AIMA/SAFE/utils/pkg/timeutil"
 )
 
@@ -141,7 +143,11 @@ func (h *Handler) listAlertRule(c *gin.Context) (interface{}, error) {
 		items = append(items, cvtToAlertRuleItem(r))
 	}
 	start, end := pageOf(len(items), limit, offset)
-	return view.ListAlertRuleResponse{TotalCount: len(items), Items: items[start:end]}, nil
+	items, total := items[start:end], len(items)
+	if err := h.countRuleFaults(c.Request.Context(), items); err != nil {
+		return nil, err
+	}
+	return view.ListAlertRuleResponse{TotalCount: total, Items: items}, nil
 }
 
 // getAlertRule returns one rule with its rendering into the clusters.
@@ -154,7 +160,47 @@ func (h *Handler) getAlertRule(c *gin.Context) (interface{}, error) {
 	if err := h.Get(c.Request.Context(), client.ObjectKey{Name: name}, rule); err != nil {
 		return nil, notFound(err, v1.AlertRuleKind, name)
 	}
-	return cvtToAlertRuleItem(rule), nil
+	return h.alertRuleItem(c.Request.Context(), rule)
+}
+
+// alertRuleItem is a rule as the API shows it, with its Faults counted.
+func (h *Handler) alertRuleItem(ctx context.Context, rule *v1.AlertRule) (interface{}, error) {
+	items := []view.AlertRuleItem{cvtToAlertRuleItem(rule)}
+	if err := h.countRuleFaults(ctx, items); err != nil {
+		return nil, err
+	}
+	return items[0], nil
+}
+
+// countRuleFaults counts, for the rules with a fault block, the Faults that have not ended and the nodes they isolate.
+func (h *Handler) countRuleFaults(ctx context.Context, items []view.AlertRuleItem) error {
+	byRule := map[string]*view.AlertRuleFaultStatus{}
+	for i := range items {
+		if items[i].FaultStatus != nil {
+			byRule[items[i].Name] = items[i].FaultStatus
+		}
+	}
+	if len(byRule) == 0 {
+		return nil
+	}
+	faults := &v1.FaultList{}
+	if err := h.List(ctx, faults); err != nil {
+		return err
+	}
+	for i := range faults.Items {
+		f := &faults.Items[i]
+		if !f.IsFromAlerts() || !f.DeletionTimestamp.IsZero() || f.Spec.NotIsolatedReason == v1.FaultStopped {
+			continue
+		}
+		if st := byRule[commonfaults.RuleOfMonitorId(f.Spec.MonitorId)]; st != nil {
+			st.OpenFaults++
+			// A rule has one Fault per node.
+			if f.Spec.Action != "" {
+				st.IsolatedNodes++
+			}
+		}
+	}
+	return nil
 }
 
 // createAlertRule creates a rule from its spec.
@@ -174,7 +220,7 @@ func (h *Handler) createAlertRule(c *gin.Context) (interface{}, error) {
 	if err := h.Create(c.Request.Context(), rule); err != nil {
 		return nil, err
 	}
-	return cvtToAlertRuleItem(rule), nil
+	return h.alertRuleItem(c.Request.Context(), rule)
 }
 
 // updateAlertRule replaces a rule's spec. A request that carries the generation it read is refused when the spec
@@ -206,7 +252,7 @@ func (h *Handler) updateAlertRule(c *gin.Context) (interface{}, error) {
 	if err := h.Update(c.Request.Context(), rule); err != nil {
 		return nil, err
 	}
-	return cvtToAlertRuleItem(rule), nil
+	return h.alertRuleItem(c.Request.Context(), rule)
 }
 
 // deleteAlertRule deletes a rule; the alert controller removes it from the data planes first.
@@ -236,6 +282,10 @@ func (h *Handler) validateAlertRule(c *gin.Context) (interface{}, error) {
 	fail := func(err error) {
 		resp.Valid = false
 		resp.Errors = append(resp.Errors, err.Error())
+	}
+	// The dry run's name is short, so the webhook does not see that the rule's is too long for a fault block.
+	if req.Fault != nil && len(req.Name) > v1.MaxFaultRuleName {
+		fail(fmt.Errorf("the name of a rule with a fault block has at most %d characters", v1.MaxFaultRuleName))
 	}
 	// The name may be taken, or left out while the rule is being written: the dry run uses one of its own.
 	name := "validate-" + randomSuffix()
@@ -294,6 +344,7 @@ func applyAlertRuleSpec(rule *v1.AlertRule, req *view.AlertRuleSpec) error {
 	spec := v1.AlertRuleSpec{
 		Type: req.Type, Clusters: req.Clusters, Severity: req.Severity, Subject: req.Subject,
 		Labels: req.Labels, Annotations: req.Annotations, Notification: req.Notification, Disabled: req.Disabled,
+		Fault: req.Fault,
 	}
 	if m := req.Metric; m != nil {
 		spec.Metric = &v1.MetricRule{Expr: m.Expr}
@@ -350,7 +401,7 @@ func cvtToAlertRuleItem(rule *v1.AlertRule) view.AlertRuleItem {
 	item := view.AlertRuleItem{
 		AlertRuleSpec: view.AlertRuleSpec{Name: rule.Name, Type: s.Type, Severity: s.Severity, Clusters: s.Clusters,
 			Subject: s.Subject, Labels: s.Labels, Annotations: s.Annotations, Notification: s.Notification, Disabled: s.Disabled,
-			Generation: rule.Generation},
+			Fault: s.Fault, Generation: rule.Generation},
 		ClusterStatus: append([]v1.AlertRuleClusterStatus{}, rule.Status.Clusters...),
 		CreationTime:  formatTime(rule.CreationTimestamp.Time),
 	}
@@ -360,6 +411,9 @@ func cvtToAlertRuleItem(rule *v1.AlertRule) view.AlertRuleItem {
 	if l := s.Log; l != nil {
 		item.Log = &view.AlertRuleLog{Source: l.Source, Pattern: l.Pattern, PatternType: l.PatternType, TargetField: l.TargetField,
 			Threshold: l.Threshold, Window: shortDuration(l.Window.Duration)}
+	}
+	if s.Fault != nil {
+		item.FaultStatus = &view.AlertRuleFaultStatus{AlertsWithoutNode: int(rule.Status.AlertsWithoutNode)}
 	}
 	for _, cs := range rule.Status.Clusters {
 		item.ClusterCount++
