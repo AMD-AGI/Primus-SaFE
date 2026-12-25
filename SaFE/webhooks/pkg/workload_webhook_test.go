@@ -1232,6 +1232,17 @@ func TestWorkloadValidateImmutableFields(t *testing.T) {
 	assert.NilError(t, v.validateImmutableFields(marked.DeepCopy(), marked))
 	assert.ErrorContains(t, v.validateImmutableFields(marked, validWorkload()), v1.WorkloadNodeVolumesOffAnnotation)
 	assert.ErrorContains(t, v.validateImmutableFields(validWorkload(), marked), v1.WorkloadNodeVolumesOffAnnotation)
+	readOnly := validWorkload()
+	v1.SetAnnotation(readOnly, v1.WorkloadHostPathReadOnlyAnnotation, `["/a"]`)
+	assert.ErrorContains(t, v.validateImmutableFields(readOnly, validWorkload()), v1.WorkloadHostPathReadOnlyAnnotation)
+	assert.ErrorContains(t, v.validateImmutableFields(validWorkload(), readOnly), v1.WorkloadHostPathReadOnlyAnnotation)
+	v1.SetAnnotation(readOnly, v1.WorkloadHostPathReadOnlyAnnotation, "")
+	assert.ErrorContains(t, v.validateImmutableFields(readOnly, validWorkload()), v1.WorkloadHostPathReadOnlyAnnotation)
+	// The mark of a directory key only opens the workload to such keys, so it can be taken off.
+	key := validWorkload()
+	v1.SetAnnotation(key, v1.WorkloadDirectoryKeyAnnotation, v1.TrueStr)
+	assert.ErrorContains(t, v.validateImmutableFields(key, validWorkload()), v1.WorkloadDirectoryKeyAnnotation)
+	assert.NilError(t, v.validateImmutableFields(validWorkload(), key))
 }
 
 // TestWorkloadMutateNodeVolumes verifies that the workloads of an isolated user get no node paths of the template, that

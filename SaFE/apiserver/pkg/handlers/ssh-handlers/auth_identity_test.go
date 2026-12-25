@@ -73,6 +73,8 @@ type authFixture struct {
 	h       *SshHandler
 	wsURL   string
 	reached atomic.Int32 // requests that got past authorization (an exec, a port-forward, a session record)
+	// podUid is the UID of the workload that the label of the pod names; empty for a pod without the label.
+	podUid string
 	// requestContext, when set, wraps the context of every web shell request.
 	requestContext func(context.Context) context.Context
 	// afterWebShell, when set, runs on the request goroutine once the web shell handler has returned.
@@ -82,17 +84,21 @@ type authFixture struct {
 func newAuthFixture(t *testing.T) *authFixture {
 	t.Helper()
 	gin.SetMode(gin.TestMode)
-	f := &authFixture{}
+	f := &authFixture{podUid: "uid-1"}
 
 	// The cluster of the pod: it answers the pod lookup and counts what reaches the pod.
 	podSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/namespaces/"+authTestNamespace+"/pods/"+authTestPod:
 			w.Header().Set("Content-Type", "application/json")
+			podLabels := map[string]string{v1.WorkloadIdLabel: "wl-1"}
+			if f.podUid != "" {
+				podLabels[v1.WorkloadUidLabel] = f.podUid
+			}
 			_ = json.NewEncoder(w).Encode(&corev1.Pod{
 				TypeMeta: metav1.TypeMeta{Kind: "Pod", APIVersion: "v1"},
 				ObjectMeta: metav1.ObjectMeta{Name: authTestPod, Namespace: authTestNamespace,
-					Labels: map[string]string{v1.WorkloadIdLabel: "wl-1"}},
+					Labels: podLabels},
 			})
 		case r.Method == http.MethodPost &&
 			(strings.HasSuffix(r.URL.Path, "/exec") || strings.HasSuffix(r.URL.Path, "/portforward")):
@@ -139,7 +145,7 @@ func newAuthFixture(t *testing.T) *authFixture {
 		Spec:       v1.WorkspaceSpec{Cluster: authTestCluster},
 	}
 	workload := &v1.Workload{
-		ObjectMeta: metav1.ObjectMeta{Name: "wl-1", Labels: map[string]string{v1.UserIdLabel: "owner"}},
+		ObjectMeta: metav1.ObjectMeta{Name: "wl-1", UID: "uid-1", Labels: map[string]string{v1.UserIdLabel: "owner"}},
 		Spec:       v1.WorkloadSpec{Workspace: authTestWorkspace},
 	}
 	// recorded is a user whose groups the identity service pushed by SCIM.

@@ -20,6 +20,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/httpstream"
+	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/tools/portforward"
 	"k8s.io/client-go/tools/remotecommand"
@@ -29,6 +30,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
+	"github.com/AMD-AIG-AIMA/SAFE/apiserver/pkg/extauth"
 	"github.com/AMD-AIG-AIMA/SAFE/apiserver/pkg/handlers/authority"
 	dbclient "github.com/AMD-AIG-AIMA/SAFE/common/pkg/database/client"
 	dbutils "github.com/AMD-AIG-AIMA/SAFE/common/pkg/database/utils"
@@ -50,6 +52,10 @@ func (h *SshHandler) SessionConn(ctx context.Context, sessionInfo *SessionInfo) 
 	if sessionInfo.sshType == WebShell {
 		if err = refuseLimitedSession(sessionInfo, workload); err == nil {
 			err = h.authUserAsRequestIdentity(ctx, sessionInfo.userInfo, workload)
+		}
+		if err == nil {
+			// The shell sees everything the workload mounts.
+			err = checkKeyDirectories(ctx, k8sClients.ClientSet(), sessionInfo.userInfo, workload)
 		}
 	} else {
 		err = h.authUser(ctx, sessionInfo.userInfo, workload)
@@ -377,6 +383,23 @@ func (h *SshHandler) getWorkloadAndClients(ctx context.Context, userInfo *UserIn
 		return nil, nil, err
 	}
 	return workload, k8sClients, nil
+}
+
+// checkKeyDirectories refuses the shell of an API key limited to directories in a workload that reaches more than these
+// (authority.CheckKeyDirectories), and in a Pod left from an earlier run of the workload, whose mounts the record does
+// not tell.
+func checkKeyDirectories(ctx context.Context, clientSet kubernetes.Interface, userInfo *UserInfo, workload *v1.Workload) error {
+	if err := authority.CheckKeyDirectories(ctx, workload); err != nil || len(extauth.KeyDirectories(ctx)) == 0 {
+		return err
+	}
+	pod, err := clientSet.CoreV1().Pods(userInfo.Namespace).Get(ctx, userInfo.Pod, metav1.GetOptions{})
+	if err != nil {
+		return err
+	}
+	if v1.GetLabel(pod, v1.WorkloadUidLabel) != string(workload.UID) {
+		return commonerrors.NewForbidden("the API key is limited to directories: the pod is of an earlier run of the workload")
+	}
+	return nil
 }
 
 // authUser authorizes the user of an SSH connection, the default every entry path calls. An SSH
