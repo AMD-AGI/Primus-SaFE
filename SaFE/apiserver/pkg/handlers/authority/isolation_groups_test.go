@@ -149,3 +149,52 @@ func TestUnknownGroupsGiveNoAccess(t *testing.T) {
 		})
 	}
 }
+
+// A group that isolates, known or not, takes access away and gives none to a user of a built-in credential. What such a
+// user has by another role stays, and their workloads are those of an isolated user.
+func TestIsolationGivesABuiltinCredentialNoAccess(t *testing.T) {
+	agents := commonconfig.AuthGroupMapping{Group: "agents", Roles: []string{string(v1.IsolatedUserRole)}}
+	role := func(name string, resource, granted string, verbs ...v1.RoleVerb) *v1.Role {
+		return &v1.Role{ObjectMeta: metav1.ObjectMeta{Name: name}, Rules: []v1.PolicyRule{{Resources: []string{resource},
+			GrantedUsers: []string{granted}, Verbs: verbs}}}
+	}
+	for _, tt := range []struct {
+		name     string
+		base     string
+		stored   []v1.UserRole
+		recorded []string
+		noAccess bool
+	}{
+		{"self-read, recorded in the group", "self-read", nil, []string{"agents"}, true},
+		{"self-read, nothing recorded", "self-read", nil, nil, true},
+		{"another role that reads the own record only", "own-record", nil, nil, true},
+		{"a base role that does not exist", "absent", nil, nil, true},
+		{"self-read and a role with access", "self-read", []v1.UserRole{"ops"}, nil, false},
+		{"a base role with access", "ops", nil, []string{"agents"}, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			user := &v1.User{ObjectMeta: metav1.ObjectMeta{Name: "u"}, Spec: v1.UserSpec{Roles: tt.stored}}
+			if tt.recorded != nil {
+				identity.RecordGroups(user, tt.recorded)
+			}
+			scheme := runtime.NewScheme()
+			require.NoError(t, v1.AddToScheme(scheme))
+			cli := fake.NewClientBuilder().WithScheme(scheme).WithObjects(user, role("self-read", "user", GrantedOwner, v1.GetVerb),
+				role("own-record", "user", GrantedOwner, v1.GetVerb), role("ops", "workload", GrantedWorkspaceUser, v1.CreateVerb),
+				role(string(v1.IsolatedUserRole), "workload", GrantedWorkspaceUser, v1.CreateVerb)).Build()
+			externalState.Store(&externalAuth{mappings: []commonconfig.AuthGroupMapping{agents}, client: cli})
+			viper.Set("auth.scim.enabled", true)
+			viper.Set("users.base_roles", []string{tt.base})
+			t.Cleanup(func() {
+				externalState.Store(nil)
+				viper.Set("auth.scim.enabled", nil)
+				viper.Set("users.base_roles", nil)
+			})
+			ctx := WithoutIdentity(context.Background(), "u")
+			noAccess, _, err := userHoldsNoAccess(ctx, "u")
+			require.NoError(t, err)
+			require.Equal(t, tt.noAccess, noAccess)
+			require.True(t, IsIsolated(ctx, user), "the workloads of the user")
+		})
+	}
+}

@@ -462,6 +462,9 @@ func (h *Handler) listWorkload(c *gin.Context) (interface{}, error) {
 		for i := range idxCh {
 			w := workloads[i]
 			item := h.cvtDBWorkloadToResponseItem(ctx, w)
+			if ownOnly {
+				item.Message = commonworkload.WithoutBlockerName(item.Message)
+			}
 			if stat := stats[w.WorkloadId]; stat != nil {
 				item.AvgGpuUsage = stat.AvgGpuUsage3H
 			} else {
@@ -526,7 +529,18 @@ func (h *Handler) getWorkload(c *gin.Context) (interface{}, error) {
 	if !allowed {
 		return nil, h.authWorkloadAction(c, adminWorkload, v1.GetVerb, v1.WorkloadKind, requestUser, roles)
 	}
-	return h.cvtDBWorkloadToGetResponse(ctx, requestUser, roles, dbWorkload), nil
+	scope, err := h.accessController.WorkloadScope(c)
+	if err != nil {
+		return nil, err
+	}
+	result := h.cvtDBWorkloadToGetResponse(ctx, requestUser, roles, dbWorkload)
+	if scope.OwnOnly(dbWorkload.Workspace) != "" {
+		result.Message = commonworkload.WithoutBlockerName(result.Message)
+		for i := range result.Conditions {
+			result.Conditions[i].Message = commonworkload.WithoutBlockerName(result.Conditions[i].Message)
+		}
+	}
+	return result, nil
 }
 
 // deleteWorkload implements single workload deletion logic.
@@ -2288,8 +2302,9 @@ const RedactedEnvValue = "******"
 // Being allowed to get the workload is not enough: workspace members and any
 // role granted to all users ("*") can get workloads they do not own, and env
 // commonly carries the owner's credentials.
+// An API key limited to directories never sees them: it reads no secret of its user.
 func (h *Handler) canSeeWorkloadSecrets(ctx context.Context, user *v1.User, ownerId string) bool {
-	if user == nil {
+	if user == nil || len(extauth.KeyDirectories(ctx)) > 0 {
 		return false
 	}
 	if ownerId != "" && user.Name == ownerId {
@@ -2678,7 +2693,13 @@ func (h *Handler) resumeWorkload(c *gin.Context) (interface{}, error) {
 	// back: the stored env values are kept, so the owner's workload is not restarted
 	// with the mask in place of its credentials. Its secrets are those the caller
 	// names, authorized against the caller below, as before.
-	if !h.canSeeWorkloadSecrets(ctx, requestUser, req.UserEntity.Id) {
+	if len(extauth.KeyDirectories(ctx)) > 0 {
+		// Put into the workload, the stored values could be read there by the key.
+		if key, found := redactedEnvKey(req.Env); found {
+			return nil, commonerrors.NewBadRequest(fmt.Sprintf(
+				"env.%s holds the hidden value %q; set its value", key, RedactedEnvValue))
+		}
+	} else if !h.canSeeWorkloadSecrets(ctx, requestUser, req.UserEntity.Id) {
 		if body, err = restoreRedactedResumeBody(body, req, dbWorkload); err != nil {
 			return nil, commonerrors.NewBadRequest(err.Error())
 		}

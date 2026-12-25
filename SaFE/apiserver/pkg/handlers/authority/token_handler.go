@@ -106,10 +106,9 @@ func builtinOverlay(ctx context.Context, st *externalAuth, userId string) *extau
 
 // isolateUnknown isolates a user whose groups are not known, when auth.group_mappings grants the isolated
 // user role to a group: the user may be in it, and the stored roles would give more access than the identity
-// does. It gives no access to a user who has none (Overlay.IsolateUnknown). Without such a mapping it changes
-// nothing.
+// does (Overlay.Isolate). Without such a mapping it changes nothing.
 func isolateUnknown(st *externalAuth, o *extauth.Overlay) {
-	o.IsolateUnknown = st.groupsIsolate()
+	o.Isolate = st.groupsIsolate()
 }
 
 // groupsIsolate reports whether auth.group_mappings grants the isolated user role to a group.
@@ -119,9 +118,9 @@ func (st *externalAuth) groupsIsolate() bool {
 	})
 }
 
-// isolateAsRecorded gives the isolated user role to the user of a credential that names no groups when the groups
-// recorded by SCIM grant it, or when none are known (isolateUnknown). The recorded groups give nothing else: the
-// identity provider answered for this credential without them.
+// isolateAsRecorded isolates the user of a credential that names no groups when the groups recorded by SCIM do, or
+// when none are known (isolateUnknown). The recorded groups give nothing: the identity provider answered for this
+// credential without them.
 func (st *externalAuth) isolateAsRecorded(ctx context.Context, o *extauth.Overlay) {
 	if !st.groupsIsolate() {
 		return
@@ -129,9 +128,7 @@ func (st *externalAuth) isolateAsRecorded(ctx context.Context, o *extauth.Overla
 	user := &v1.User{}
 	if commonconfig.IsSCIMEnabled() && st.client != nil && st.client.Get(ctx, client.ObjectKey{Name: o.UserId}, user) == nil {
 		if groups := identity.RecordedGroups(user); groups != nil {
-			if slices.Contains(extauth.MapGroups(o.UserId, groups, st.mappings, false).Roles, v1.IsolatedUserRole) {
-				o.Roles = append(o.Roles, v1.IsolatedUserRole)
-			}
+			o.Isolate = slices.Contains(extauth.MapGroups(o.UserId, groups, st.mappings, false).Roles, v1.IsolatedUserRole)
 			return
 		}
 	}

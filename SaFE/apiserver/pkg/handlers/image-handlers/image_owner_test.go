@@ -279,3 +279,28 @@ func TestSavedImagesOfAnIsolatedUser(t *testing.T) {
 		require.NoError(t, err)
 	}
 }
+
+// An isolated user who manages a workspace is listed the images saved in it too.
+func TestSavedImagesOfAnIsolatedManager(t *testing.T) {
+	m := mock_client.NewMockInterface(gomock.NewController(t))
+	h := ownerHandler(t, m)
+	agent := &v1.User{}
+	require.NoError(t, h.Get(t.Context(), ctrlclient.ObjectKey{Name: agentId}, agent))
+	agent.Spec.Resources = map[string][]string{common.UserManagedWorkspaces: {"team"}}
+	require.NoError(t, h.Update(t.Context(), agent))
+	check := func(q sqrl.Sqlizer) {
+		cond, args, err := q.ToSql()
+		require.NoError(t, err)
+		require.Regexp(t, `\(user_id = \? OR workspace IN \(\?\)\)`, cond)
+		require.Subset(t, args, []any{agentId, "team"})
+	}
+	m.EXPECT().SelectJobs(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).DoAndReturn(
+		func(_ context.Context, q sqrl.Sqlizer, _ []string, _, _ int) ([]*dbclient.OpsJob, error) {
+			check(q)
+			return nil, nil
+		})
+	m.EXPECT().CountJobs(gomock.Any(), gomock.Any()).DoAndReturn(
+		func(_ context.Context, q sqrl.Sqlizer) (int, error) { check(q); return 0, nil })
+	_, err := h.listExportedImage(ownerCtx(t, agentId, agentId, http.MethodGet, "", nil))
+	require.NoError(t, err)
+}

@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 
+	sqrl "github.com/Masterminds/squirrel"
 	"github.com/gin-gonic/gin"
 
 	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
@@ -24,16 +25,15 @@ const ErrOwnWorkloadsOnly = "the user's roles give access to the user's own work
 // names. The zero value limits nothing.
 type WorkloadScope struct {
 	userId string
-	// ownOnly: a role gives the user access to the user's own workloads, and none to those of others.
-	ownOnly bool
-	// managed are the workspaces the user manages, where the workloads of others are the user's to read.
-	managed []string
+	// ownOnly: the user may read the user's own workloads, and those of others in the workspaces of readable only.
+	ownOnly  bool
+	readable []string
 }
 
 // OwnOnly returns the id of the user when, in the workspace, the user may read the user's own workloads only, and ""
 // otherwise. An empty workspace stands for all of them.
 func (s *WorkloadScope) OwnOnly(workspace string) string {
-	if !s.ownOnly || workspace != "" && slices.Contains(s.managed, workspace) {
+	if !s.ownOnly || workspace != "" && slices.Contains(s.readable, workspace) {
 		return ""
 	}
 	return s.userId
@@ -45,6 +45,19 @@ func (s *WorkloadScope) Includes(owner, workspace string) bool {
 	return userId == "" || userId == owner
 }
 
+// Filter returns the condition for the rows of the workspace, of all when it is empty, that the user may read, by the
+// columns of their owner and workspace. It is nil when the user may read every one.
+func (s *WorkloadScope) Filter(workspace, ownerColumn, workspaceColumn string) sqrl.Sqlizer {
+	userId := s.OwnOnly(workspace)
+	switch {
+	case userId == "":
+		return nil
+	case workspace != "" || len(s.readable) == 0:
+		return sqrl.Eq{ownerColumn: userId}
+	}
+	return sqrl.Or{sqrl.Eq{ownerColumn: userId}, sqrl.Eq{workspaceColumn: s.readable}}
+}
+
 // WorkloadScope returns the scope of the user of the request. A handler that answers about workloads without an access
 // check for each of them limits its answer to it. A user who cannot be read is an error.
 func (a *AccessController) WorkloadScope(c *gin.Context) (*WorkloadScope, error) {
@@ -53,19 +66,26 @@ func (a *AccessController) WorkloadScope(c *gin.Context) (*WorkloadScope, error)
 	if err != nil {
 		return nil, err
 	}
-	return &WorkloadScope{userId: user.Name, ownOnly: readsOwnWorkloadsOnly(user, a.GetRoles(ctx, user)),
-		managed: commonuser.GetManagedWorkspace(user)}, nil
+	scope := &WorkloadScope{userId: user.Name}
+	var asMember bool
+	if scope.ownOnly, asMember = readsOwnWorkloadsOnly(user, a.GetRoles(ctx, user)); scope.ownOnly {
+		scope.readable = append(scope.readable, commonuser.GetManagedWorkspace(user)...)
+		if asMember {
+			scope.readable = append(scope.readable, commonuser.GetWorkspace(user)...)
+		}
+	}
+	return scope, nil
 }
 
 // readsOwnWorkloadsOnly reports whether the roles give the user get on the user's own workloads, by a rule that grants it
 // to their owner, and not on those of others, by one that grants it to the members of a workspace or to everybody.
-// Administrators read all. Roles that say nothing about workloads do not limit the user here. The isolated user role does
-// also while its Role object is missing.
-func readsOwnWorkloadsOnly(user *v1.User, roles []*v1.Role) bool {
+// Administrators read all. Roles that say nothing about workloads do not limit the user here. The isolated user role
+// does also while its Role object is missing, and next to a role that grants get to the members of a workspace:
+// asMember tells that the user reads the workloads of the user's workspaces by that one.
+func readsOwnWorkloadsOnly(user *v1.User, roles []*v1.Role) (ownOnly, asMember bool) {
 	if user.IsSystemAdmin() || user.IsSystemAdminReadonly() {
-		return false
+		return false, false
 	}
-	own := false
 	workload := strings.ToLower(v1.WorkloadKind)
 	for _, role := range roles {
 		for i := range role.Rules {
@@ -74,14 +94,17 @@ func readsOwnWorkloadsOnly(user *v1.User, roles []*v1.Role) bool {
 				!isMatchVerb([]*v1.PolicyRule{r}, v1.GetVerb) {
 				continue
 			}
-			if len(r.GrantedUsers) == 0 || slices.Contains(r.GrantedUsers, GrantedAllUser) ||
-				slices.Contains(r.GrantedUsers, GrantedWorkspaceUser) {
-				return false
+			if len(r.GrantedUsers) == 0 || slices.Contains(r.GrantedUsers, GrantedAllUser) {
+				return false, false
 			}
-			own = own || slices.Contains(r.GrantedUsers, GrantedOwner)
+			asMember = asMember || slices.Contains(r.GrantedUsers, GrantedWorkspaceUser)
+			ownOnly = ownOnly || slices.Contains(r.GrantedUsers, GrantedOwner)
 		}
 	}
-	return own || commonuser.ReplacesBaseRoles(user.Spec.Roles)
+	if commonuser.ReplacesBaseRoles(user.Spec.Roles) {
+		return true, asMember
+	}
+	return ownOnly && !asMember, false
 }
 
 // RequireOthersWorkloads refuses a user who may read the user's own workloads only, for a route that answers about the

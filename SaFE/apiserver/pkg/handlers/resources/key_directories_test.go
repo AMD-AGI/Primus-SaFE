@@ -222,3 +222,38 @@ func TestCreateWithKeyDirectoriesAndASecret(t *testing.T) {
 		}
 	}
 }
+
+// A key limited to directories does not read the credentials in the environment of a workload of its user, nor has them put
+// into one it resumes, where it could read them.
+func TestCredentialEnvIsHiddenFromAKeyWithDirectories(t *testing.T) {
+	commonconfig.SetValue("db.enable", "true")
+	t.Cleanup(func() { commonconfig.UnsetValue("db.enable") })
+	f := newHostPathFixture(t)
+	db := mockdb.NewMockInterface(gomock.NewController(t))
+	db.EXPECT().GetWorkload(gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, id string) (*dbclient.Workload, error) {
+		return &dbclient.Workload{WorkloadId: id, Workspace: hpWorkspace, GVK: `{"kind":"PyTorchJob","version":"v1"}`,
+			UserId: sql.NullString{String: hpMember, Valid: true}, UserName: sql.NullString{String: hpMember, Valid: true},
+			Env: sql.NullString{String: `{"WANDB_API_KEY":"the-stored-key","MODE":"old"}`, Valid: true}}, nil
+	}).AnyTimes()
+	db.EXPECT().ListWorkloadPods(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil, nil).AnyTimes()
+	db.EXPECT().ListWorkloadDispatchNodes(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil, nil).AnyTimes()
+	db.EXPECT().ArchiveWorkloadNodesForResume(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(nil).AnyTimes()
+	f.h.dbClient = db
+	for _, dirs := range [][]extauth.KeyDirectory{testKeyDirectories, nil} {
+		c := keyRequest(t, dirs, http.MethodGet, nil)
+		c.Set(common.Name, "of-the-user")
+		res, err := f.h.getWorkload(c)
+		require.NoError(t, err)
+		env := res.(*view.GetWorkloadResponse).Env
+		require.Equal(t, "old", env["MODE"])
+		require.Equal(t, dirs == nil, env["WANDB_API_KEY"] == "the-stored-key")
+	}
+	resume := func(id, value string) error {
+		c := keyRequest(t, testKeyDirectories, http.MethodPost, dirWorkload(map[string]any{"env": map[string]string{"WANDB_API_KEY": value}}))
+		c.Set(common.Name, id)
+		_, err := f.h.resumeWorkload(c)
+		return err
+	}
+	require.True(t, commonerrors.IsBadRequest(resume("hidden", RedactedEnvValue)))
+	require.NoError(t, resume("own-value", "a-value-of-the-request"))
+}

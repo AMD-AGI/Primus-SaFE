@@ -234,45 +234,56 @@ func (h *Handler) limitEvents(c *gin.Context, workload *v1.Workload, query *view
 	if err != nil {
 		return err
 	}
-	const name, kind = "involvedObject.name.keyword", "involvedObject.kind.keyword"
-	names, kinds := eventObjects(workload)
-	all := func(filters ...map[string]any) map[string]any {
-		return map[string]any{"bool": map[string]any{"filter": filters}}
-	}
-	objects := []map[string]any{all(map[string]any{"terms": map[string]any{name: names}},
-		map[string]any{"terms": map[string]any{kind: kinds}})}
+	objects := eventObjects(workload)
 	if len(pods) > 0 {
-		objects = append(objects, all(map[string]any{"term": map[string]any{kind: common.PodKind}},
-			map[string]any{"terms": map[string]any{name: pods}}))
+		objects = append(objects, eventObject{common.PodKind, pods})
+	}
+	var clauses []map[string]any
+	for _, o := range objects {
+		clauses = append(clauses, map[string]any{"bool": map[string]any{"filter": []map[string]any{
+			{"term": map[string]any{"involvedObject.kind.keyword": o.kind}},
+			{"terms": map[string]any{"involvedObject.name.keyword": o.names}}}}})
 	}
 	query.Filters = append(query.Filters, commonsearch.OpenSearchField{
-		"bool": map[string]any{"should": objects, "minimum_should_match": 1}})
+		"bool": map[string]any{"should": clauses, "minimum_should_match": 1}})
 	return nil
 }
 
-// eventObjects returns the names and the kinds of the objects the job-manager creates for a workload on its cluster.
-func eventObjects(workload *v1.Workload) (names, kinds []string) {
-	names = []string{workload.Name}
-	for _, gvk := range commonworkload.GetWorkloadGVK(workload) {
-		kinds = append(kinds, gvk.Kind)
-	}
+// eventObject is the objects of one kind that a workload has on its cluster.
+type eventObject struct {
+	kind  string
+	names []string
+}
+
+// eventObjects returns the objects the job-manager creates for a workload on its cluster.
+func eventObjects(workload *v1.Workload) []eventObject {
 	switch {
 	case commonworkload.IsAuthoring(workload):
-		kinds = []string{common.PytorchJobKind}
+		return []eventObject{{common.PytorchJobKind, []string{workload.Name}}}
 	case commonworkload.IsTorchFT(workload):
 		// The lighthouse is group 0, and the replica groups follow.
+		objects := []eventObject{{common.DeploymentKind, []string{workload.Name + "-0"}}}
+		var workers []string
 		groups, _ := commonworkload.GetReplicaCount(workload, common.ReplicaCount)
-		names = nil
-		for i := 0; i <= groups; i++ {
-			names = append(names, workload.Name+"-"+strconv.Itoa(i))
+		for i := 1; i <= groups; i++ {
+			workers = append(workers, workload.Name+"-"+strconv.Itoa(i))
 		}
+		if len(workers) > 0 {
+			objects = append(objects, eventObject{common.PytorchJobKind, workers})
+		}
+		return objects
 	case commonworkload.IsAtom(workload) || commonworkload.IsSGLangRouter(workload):
-		names = nil
+		var names []string
 		for _, role := range []string{common.AtomRolePrefill, common.AtomRoleDecode, common.AtomRoleRouter} {
 			names = append(names, commonworkload.AtomRoleObjectName(workload.Name, role))
 		}
+		return []eventObject{{common.DeploymentKind, names}}
 	}
-	return names, kinds
+	var objects []eventObject
+	for _, gvk := range commonworkload.GetWorkloadGVK(workload) {
+		objects = append(objects, eventObject{gvk.Kind, []string{workload.Name}})
+	}
+	return objects
 }
 
 // podNamesOfWorkload returns the names of the Pods recorded for the current run of a workload. It takes the environment
@@ -736,26 +747,25 @@ func (h *Handler) downloadWorkloadLog(c *gin.Context) (*view.DownloadWorkloadLog
 	return &view.DownloadWorkloadLogResponse{DownloadURL: downloadURL}, nil
 }
 
-// dumpLogJobId returns the id of the job that dumps the logs of a workload for a download. An id that would be too long
-// ends in a hash of the workload's, so that two workloads never share a job.
-func dumpLogJobId(workloadId string) string {
-	jobId := "down-" + workloadId
-	if len(jobId) <= commonutils.MaxNameLength {
-		return jobId
+// dumpLogJobId returns the id of the job that dumps the logs of a workload for a download. It ends in a hash of what
+// tells the run of the workload from every other, so that no two share a job, whatever their ids: one created again, or
+// by another user under the id of a deleted one, has its own.
+func dumpLogJobId(workload *v1.Workload) string {
+	run := fmt.Sprintf("%s/%s/%d", workload.Spec.Workspace, workload.Name, workload.CreationTimestamp.Unix())
+	hash := fmt.Sprintf("-%x", sha256.Sum256([]byte(run)))[:17]
+	jobId := "down-" + workload.Name
+	if room := commonutils.MaxNameLength - len(hash); len(jobId) > room {
+		jobId = strings.TrimRight(jobId[:room], "-.")
 	}
-	hash := fmt.Sprintf("-%x", sha256.Sum256([]byte(workloadId)))[:17]
-	return strings.TrimRight(jobId[:commonutils.MaxNameLength-len(hash)], "-.") + hash
+	return jobId + hash
 }
 
 // createDumpLogJobInternal creates a DumpLog OpsJob for the specified workload, or returns the one it has.
 func (h *Handler) createDumpLogJobInternal(ctx context.Context,
 	workload *v1.Workload, requestUser *v1.User, req *view.DownloadWorkloadLogRequest) (*v1.OpsJob, error) {
-	jobId := dumpLogJobId(workload.Name)
+	jobId := dumpLogJobId(workload)
 	job := &v1.OpsJob{}
 	if h.Get(ctx, client.ObjectKey{Name: jobId}, job) == nil {
-		if of := job.GetParameter(v1.ParameterWorkload); of == nil || of.Value != workload.Name {
-			return nil, commonerrors.NewConflict(fmt.Sprintf("the job %s is not of the workload %s", jobId, workload.Name))
-		}
 		return job, nil
 	}
 	// Build the OpsJob

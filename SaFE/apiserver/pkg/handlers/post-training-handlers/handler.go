@@ -32,6 +32,7 @@ import (
 	commonerrors "github.com/AMD-AIG-AIMA/SAFE/common/pkg/errors"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/posttraining/registry"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/quantity"
+	commonuser "github.com/AMD-AIG-AIMA/SAFE/common/pkg/user"
 	commonworkload "github.com/AMD-AIG-AIMA/SAFE/common/pkg/workload"
 	commonworkspace "github.com/AMD-AIG-AIMA/SAFE/common/pkg/workspace"
 )
@@ -186,7 +187,16 @@ func (h *Handler) authorizeList(c *gin.Context, workspace string) (ownOnly strin
 	if err != nil {
 		return "", err
 	}
-	ownOnly = scope.OwnOnly(workspace)
+	if ownOnly = scope.OwnOnly(workspace); ownOnly != "" {
+		user, err := h.access.GetRequestUser(c.Request.Context(), ownOnly)
+		if err != nil {
+			return "", err
+		}
+		// Owning a run gives nothing of a workspace the user is not a member of.
+		if !commonuser.HasWorkspaceRight(user, workspace) {
+			return "", h.authorize(c, v1.ListVerb, workspace, "", "", 0)
+		}
+	}
 	return ownOnly, h.authorize(c, v1.ListVerb, workspace, ownOnly, "", 0)
 }
 

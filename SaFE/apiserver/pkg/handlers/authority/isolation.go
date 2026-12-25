@@ -18,7 +18,13 @@ import (
 // base role, or by a group of the identity ctx carries. It decides what a workload mounts and runs, which no rule of a
 // role says; what a user may see is decided by the rules (WorkloadScope).
 func IsIsolated(ctx context.Context, user *v1.User) bool {
-	return user != nil && commonuser.ReplacesBaseRoles(extauth.ApplyOverlay(ctx, user).Spec.Roles)
+	if user == nil {
+		return false
+	}
+	if o := extauth.RequestOverlay(ctx, user); o != nil && o.Isolate {
+		return true
+	}
+	return commonuser.ReplacesBaseRoles(extauth.ApplyOverlay(ctx, user).Spec.Roles)
 }
 
 // IsolateWorkload keeps the node paths of the template out of a workload an isolated user is about to create

@@ -65,7 +65,8 @@ func submitHandler(t *testing.T, db *mockclient.MockInterface,
 		Status: v1.LocalPathStatusReady}}
 	model.Status.ModelConfig = &v1.ModelConfig{Architectures: []string{"Qwen3ForCausalLM"}, HiddenSize: 2560}
 	objs := append(authtest.ChartRoles(t), user("u1", v1.DefaultRole, "ws1"), user("u2", v1.DefaultRole, "ws1"),
-		user("admin", v1.SystemAdminRole), user("outsider", v1.DefaultRole), user("agent", v1.IsolatedUserRole, "ws1"), cm, nf, ws, model)
+		user("admin", v1.SystemAdminRole), user("outsider", v1.DefaultRole), user("agent", v1.IsolatedUserRole, "ws1"),
+		user("agent-outside", v1.IsolatedUserRole), cm, nf, ws, model)
 	builder := fake.NewClientBuilder().WithScheme(scheme).WithObjects(objs...).WithStatusSubresource(&v1.Workload{})
 	if refuse != nil {
 		builder = builder.WithInterceptorFuncs(interceptor.Funcs{Create: func(ctx context.Context,

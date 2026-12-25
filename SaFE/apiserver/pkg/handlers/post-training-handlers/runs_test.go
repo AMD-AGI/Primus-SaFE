@@ -175,12 +175,17 @@ func TestAnIsolatedUserListsTheirOwnRuns(t *testing.T) {
 
 // The wizard answers an isolated user of the workspace as it does another member, and refuses who is no member.
 func TestAnIsolatedUserOpensTheWizard(t *testing.T) {
-	for user, want := range map[string]int{"agent": http.StatusOK, "u1": http.StatusOK, "outsider": http.StatusForbidden} {
+	for user, want := range map[string]int{"agent": http.StatusOK, "u1": http.StatusOK, "outsider": http.StatusForbidden,
+		"agent-outside": http.StatusForbidden} {
 		h, _ := submitHandler(t, mockclient.NewMockInterface(gomock.NewController(t)), nil)
 		code, body := call(h.ListModels, http.MethodGet, "/?workspace=ws1&trainType=sft", user, "", nil)
 		require.Equal(t, want, code, "%s: %s", user, body)
 		code, body = call(h.GetConfig, http.MethodGet, "/?workspace=ws1&modelId=m1", user, "", nil)
 		require.Equal(t, want, code, "%s: %s", user, body)
+		if want == http.StatusForbidden {
+			code, body = call(h.ListRuns, http.MethodGet, "/?workspace=ws1", user, "", nil)
+			require.Equal(t, want, code, "%s: %s", user, body)
+		}
 	}
 }
 

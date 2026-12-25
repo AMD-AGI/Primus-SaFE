@@ -286,7 +286,7 @@ func TestIsolatedUserEvents(t *testing.T) {
 		return sent
 	}
 	own := func(id string) string {
-		return `{"bool":{"filter":[{"terms":{"involvedObject.name.keyword":["` + id + `"]}},{"terms":{"involvedObject.kind.keyword":["PyTorchJob"]}}]}}`
+		return `{"bool":{"filter":[{"term":{"involvedObject.kind.keyword":"PyTorchJob"}},{"terms":{"involvedObject.name.keyword":["` + id + `"]}}]}}`
 	}
 	pods := func(names string) string {
 		return `{"bool":{"filter":[{"term":{"involvedObject.kind.keyword":"Pod"}},{"terms":{"involvedObject.name.keyword":[` + names + `]}}]}}`
@@ -302,20 +302,19 @@ func TestIsolatedUserEvents(t *testing.T) {
 
 // The objects of a workload on the cluster are named and typed as the job-manager creates them.
 func TestEventObjectsOfAWorkload(t *testing.T) {
-	for kind, want := range map[string]struct{ names, kinds []string }{
-		common.PytorchJobKind:   {[]string{"w"}, []string{common.PytorchJobKind}},
-		common.DeploymentKind:   {[]string{"w"}, []string{common.DeploymentKind}},
-		common.RayJobKind:       {[]string{"w"}, []string{common.RayJobKind}},
-		common.AuthoringKind:    {[]string{"w"}, []string{common.PytorchJobKind}},
-		common.TorchFTKind:      {[]string{"w-0", "w-1", "w-2"}, []string{common.PytorchJobKind, common.DeploymentKind}},
-		common.AtomKind:         {[]string{"w-prefill", "w-decode", "w"}, []string{common.DeploymentKind}},
-		common.SGLangRouterKind: {[]string{"w-prefill", "w-decode", "w"}, []string{common.DeploymentKind}},
+	prefillDecodeRouter := []eventObject{{common.DeploymentKind, []string{"w-prefill", "w-decode", "w"}}}
+	for kind, want := range map[string][]eventObject{
+		common.PytorchJobKind:   {{common.PytorchJobKind, []string{"w"}}},
+		common.DeploymentKind:   {{common.DeploymentKind, []string{"w"}}},
+		common.RayJobKind:       {{common.RayJobKind, []string{"w"}}},
+		common.AuthoringKind:    {{common.PytorchJobKind, []string{"w"}}},
+		common.TorchFTKind:      {{common.DeploymentKind, []string{"w-0"}}, {common.PytorchJobKind, []string{"w-1", "w-2"}}},
+		common.AtomKind:         prefillDecodeRouter,
+		common.SGLangRouterKind: prefillDecodeRouter,
 	} {
 		w := &v1.Workload{ObjectMeta: metav1.ObjectMeta{Name: "w"}, Spec: v1.WorkloadSpec{
 			GroupVersionKind: v1.GroupVersionKind{Kind: kind, Version: "v1"}, Env: map[string]string{common.ReplicaCount: "2"}}}
-		names, kinds := eventObjects(w)
-		require.ElementsMatch(t, want.names, names, kind)
-		require.ElementsMatch(t, want.kinds, kinds, kind)
+		require.Equal(t, want, eventObjects(w), kind)
 	}
 }
 
@@ -410,4 +409,47 @@ func TestPatchDoesNotReachAWorkloadCreatedAgain(t *testing.T) {
 	got := &v1.Workload{}
 	require.NoError(t, f.cli.Get(t.Context(), client.ObjectKey{Name: w.Name}, got))
 	require.NotEqual(t, "x", v1.GetDescription(got))
+}
+
+// The message of a waiting workload names an earlier one of the workspace. An isolated user is told how many there are
+// and not which, also of a workload from before the isolation; another member is told both.
+func TestQueueMessageNamesNoWorkloadToAnIsolatedUser(t *testing.T) {
+	f := newIsolatedFixture(t)
+	const message = "In queue - insufficient resources. Blocked by earlier 2 workloads, like of-another-user-x7k2p"
+	w := &v1.Workload{ObjectMeta: metav1.ObjectMeta{Name: "waiting", Labels: map[string]string{v1.UserIdLabel: isolatedUser}},
+		Spec: v1.WorkloadSpec{Workspace: ptWorkspace, GroupVersionKind: v1.GroupVersionKind{Kind: common.PytorchJobKind, Version: "v1"}}}
+	require.NoError(t, f.cli.Create(t.Context(), w))
+	w.Status.Phase, w.Status.Message, w.Status.QueuePosition = v1.WorkloadPending, message, 1
+	require.NoError(t, f.cli.Status().Update(t.Context(), w))
+	commonconfig.SetValue("db.enable", "true")
+	t.Cleanup(func() { commonconfig.UnsetValue("db.enable") })
+	conditions, err := json.Marshal([]metav1.Condition{{Type: string(v1.AdminScheduling), Status: metav1.ConditionTrue, Message: message}})
+	require.NoError(t, err)
+	row := &dbclient.Workload{WorkloadId: "waiting", Workspace: ptWorkspace, GVK: `{"kind":"PyTorchJob","version":"v1"}`,
+		UserId: sql.NullString{String: isolatedUser, Valid: true}, Phase: sql.NullString{String: string(v1.WorkloadPending), Valid: true},
+		Conditions: sql.NullString{String: string(conditions), Valid: true}}
+	db := mockdb.NewMockInterface(gomock.NewController(t))
+	db.EXPECT().GetWorkload(gomock.Any(), "waiting").Return(row, nil).AnyTimes()
+	db.EXPECT().ListWorkloadPods(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil, nil).AnyTimes()
+	db.EXPECT().ListWorkloadDispatchNodes(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil, nil).AnyTimes()
+	db.EXPECT().SelectWorkloadsForList(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).
+		Return([]*dbclient.Workload{row}, nil).AnyTimes()
+	db.EXPECT().CountWorkloads(gomock.Any(), gomock.Any()).Return(1, nil).AnyTimes()
+	db.EXPECT().GetWorkloadStatisticsByWorkloadIDs(gomock.Any(), gomock.Any()).Return(nil, nil).AnyTimes()
+	f.h.dbClient = db
+	for user, named := range map[string]bool{isolatedUser: false, ptMember: true} {
+		for name, handler := range map[string]func(*gin.Context) (interface{}, error){
+			"details": f.h.getWorkload, "list": f.h.listWorkload, "pending reason": f.h.getWorkloadPendingReason} {
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			c.Request = httptest.NewRequest(http.MethodGet, "/api/v1/workloads?workspaceId="+ptWorkspace, nil)
+			c.Set(common.UserId, user)
+			c.Set(common.Name, "waiting")
+			res, err := handler(c)
+			require.NoError(t, err, name)
+			answer, err := json.Marshal(res)
+			require.NoError(t, err)
+			require.Contains(t, string(answer), "Blocked by earlier 2 workloads", "%s, %s", user, name)
+			require.Equal(t, named, strings.Contains(string(answer), "of-another-user"), "%s, %s: %s", user, name, answer)
+		}
+	}
 }

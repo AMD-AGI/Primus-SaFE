@@ -108,8 +108,13 @@ func (h *Handler) getWorkloadPendingReason(c *gin.Context) (interface{}, error) 
 	if err != nil {
 		return nil, err
 	}
+	scope, err := h.accessController.WorkloadScope(c)
+	if err != nil {
+		return nil, err
+	}
 	email, ntid := h.pendingReasonCaller(c)
-	reason, detail := pendingReasonParts(h.resolvePendingReason(c.Request.Context(), live, email, ntid))
+	reason, detail := pendingReasonParts(h.resolvePendingReason(c.Request.Context(), live, email, ntid,
+		scope.OwnOnly(live.Spec.Workspace) != ""))
 	return &view.WorkloadPendingReasonResponse{Reason: reason, Detail: detail}, nil
 }
 
@@ -145,16 +150,21 @@ func (h *Handler) pendingReasonCaller(c *gin.Context) (string, string) {
 
 // resolvePendingReason selects a known cause, the message, a summary, or collected evidence for one workload.
 // A Pending workload of which no required node is in its cluster is told so first, whatever else it waits for.
-func (h *Handler) resolvePendingReason(ctx context.Context, w *v1.Workload, email, ntid string) string {
+// ownOnly is set for a caller who may read their own workloads only: the reason then names no other.
+func (h *Handler) resolvePendingReason(ctx context.Context, w *v1.Workload, email, ntid string, ownOnly bool) string {
 	if w == nil {
 		return ""
+	}
+	if ownOnly {
+		w = w.DeepCopy()
+		w.Status.Message = commonworkload.WithoutBlockerName(w.Status.Message)
 	}
 	if known := h.requiredNodesReason(ctx, w); known != "" {
 		return known
 	}
 	action := pendingReasonActionFor(w.Status.Phase, commonworkload.IsApplication(w), w.Status.QueuePosition, w.Status.Message)
 	if action == pendingReasonCollect {
-		if known := h.knownPendingReason(ctx, w); known != "" {
+		if known := h.knownPendingReason(ctx, w, ownOnly); known != "" {
 			return known
 		}
 	}

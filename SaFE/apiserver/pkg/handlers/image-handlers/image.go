@@ -307,8 +307,9 @@ func (h *ImageHandler) listExportedImage(c *gin.Context) (interface{}, error) {
 	if err != nil {
 		return nil, err
 	}
-	if userId := scope.OwnOnly(""); userId != "" {
-		dbSql = sqrl.And{dbSql, sqrl.Eq{dbClient.GetFieldTag(dbClient.GetOpsJobFieldTags(), "UserId"): userId}}
+	dbTags := dbClient.GetOpsJobFieldTags()
+	if readable := scope.Filter("", dbClient.GetFieldTag(dbTags, "UserId"), dbClient.GetFieldTag(dbTags, "Workspace")); readable != nil {
+		dbSql = sqrl.And{dbSql, readable}
 	}
 
 	// Query export jobs from ops_job table

@@ -121,3 +121,23 @@ func TestDefaultStoredNextToTheIsolatedUserRole(t *testing.T) {
 		require.Equal(t, want, got, owner)
 	}
 }
+
+// A role that lets the members of a workspace read its workloads does so in the workspaces of an isolated user only.
+func TestIsolatedUserWithAReaderRole(t *testing.T) {
+	scheme := runtime.NewScheme()
+	require.NoError(t, v1.AddToScheme(scheme))
+	reader := &v1.Role{ObjectMeta: metav1.ObjectMeta{Name: "reader"}, Rules: []v1.PolicyRule{{Resources: []string{"workload"},
+		GrantedUsers: []string{authority.GrantedWorkspaceUser}, Verbs: []v1.RoleVerb{v1.GetVerb}}}}
+	user := &v1.User{ObjectMeta: metav1.ObjectMeta{Name: "agent"}, Spec: v1.UserSpec{Roles: []v1.UserRole{v1.IsolatedUserRole, "reader"},
+		Resources: map[string][]string{common.UserWorkspaces: {"mine"}}}}
+	access := &authority.AccessController{Client: fake.NewClientBuilder().WithScheme(scheme).
+		WithObjects(authtest.ChartRoles(t)...).WithObjects(reader, user).Build()}
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest(http.MethodGet, "/", nil)
+	c.Set(common.UserId, "agent")
+	scope, err := access.WorkloadScope(c)
+	require.NoError(t, err)
+	require.True(t, scope.Includes("somebody", "mine"))
+	require.False(t, scope.Includes("somebody", "other"))
+	require.Equal(t, "agent", scope.OwnOnly(""))
+}

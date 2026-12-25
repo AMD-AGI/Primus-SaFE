@@ -152,8 +152,9 @@ func (h *Handler) ListEvaluationTasks(c *gin.Context) {
 		if err != nil {
 			return nil, err
 		}
-		if userId := scope.OwnOnly(req.Workspace); userId != "" {
-			query = append(query, sqrl.Eq{dbclient.GetFieldTag(dbTags, "UserId"): userId})
+		if readable := scope.Filter(req.Workspace, dbclient.GetFieldTag(dbTags, "UserId"),
+			dbclient.GetFieldTag(dbTags, "Workspace")); readable != nil {
+			query = append(query, readable)
 		}
 		if req.Workspace != "" {
 			query = append(query, sqrl.Eq{dbclient.GetFieldTag(dbTags, "Workspace"): req.Workspace})

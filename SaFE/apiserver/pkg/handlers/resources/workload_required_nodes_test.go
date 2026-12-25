@@ -84,7 +84,7 @@ func nodesTestHandler(t *testing.T, objects ...runtime.Object) *Handler {
 // not in its cluster is told so in one sentence, and how it can start on the line after it.
 func TestAWorkloadPinnedToAnAbsentNodeIsToldSo(t *testing.T) {
 	h := nodesTestHandler(t)
-	got := h.resolvePendingReason(context.Background(), nodesTestWorkloadOf(nodesTestGone, common.NodesAffinityRequired), "", "")
+	got := h.resolvePendingReason(context.Background(), nodesTestWorkloadOf(nodesTestGone, common.NodesAffinityRequired), "", "", false)
 	reason, detail := pendingReasonParts(got)
 	assert.Equal(t, "It cannot start: it must run on node "+nodesTestGone+", which is not in cluster "+nodesTestCluster+".", reason)
 	assert.Equal(t, "It starts only if a node of that name joins the cluster; otherwise create it again without a "+
@@ -103,14 +103,14 @@ func TestAQueuedWorkloadPinnedToAnAbsentNodeIsToldSo(t *testing.T) {
 		w.Status.Message = message
 		return w
 	}
-	reason, _ := pendingReasonParts(h.resolvePendingReason(context.Background(), queued(nodesTestGone), "", ""))
+	reason, _ := pendingReasonParts(h.resolvePendingReason(context.Background(), queued(nodesTestGone), "", "", false))
 	assert.Equal(t, "It cannot start: it must run on node "+nodesTestGone+", which is not in cluster "+nodesTestCluster+".", reason)
-	assert.Equal(t, message, h.resolvePendingReason(context.Background(), queued(nodesTestHere), "", ""))
-	assert.Equal(t, message, h.resolvePendingReason(context.Background(), queued(""), "", ""))
+	assert.Equal(t, message, h.resolvePendingReason(context.Background(), queued(nodesTestHere), "", "", false))
+	assert.Equal(t, message, h.resolvePendingReason(context.Background(), queued(""), "", "", false))
 
 	overQuota := queued(nodesTestGone)
 	overQuota.Status.Message = commonquota.UserQuotaReasonPrefix + ": gpu"
-	reason, _ = pendingReasonParts(h.resolvePendingReason(context.Background(), overQuota, "", ""))
+	reason, _ = pendingReasonParts(h.resolvePendingReason(context.Background(), overQuota, "", "", false))
 	assert.Equal(t, "It cannot start: it must run on node "+nodesTestGone+", which is not in cluster "+nodesTestCluster+".", reason)
 }
 
@@ -402,7 +402,7 @@ func TestAWorkloadWhoseLabelsNameNoCommonNodeIsToldSo(t *testing.T) {
 	w.Spec.CustomerLabels[v1.K8sHostName] = "node-other"
 	h := nodesTestHandler(t, &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: nodesTestHere}},
 		&corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "node-other"}})
-	assert.Equal(t, nodesTestDisjoint, h.resolvePendingReason(context.Background(), w, "", ""))
+	assert.Equal(t, nodesTestDisjoint, h.resolvePendingReason(context.Background(), w, "", "", false))
 	assert.Equal(t, nodesTestDisjoint, (&Handler{}).requiredNodesReason(context.Background(), w))
 }
 

@@ -75,7 +75,8 @@ read the `/lens/v1` routes, which cover the workloads of every user, are closed.
 
 What a user may see follows from the rules of the `Role` objects (chart `primus-safe-cr`), not from the name of the
 role: these limits apply to every user whose roles grant `get` on `workload` to its `owner` only, outside the
-workspaces the user manages.
+workspaces the user manages. Next to `isolated-user`, a role that grants it to the members of a workspace opens the
+workspaces of the user, and no others.
 
 Two more roles apply **per workspace** and are never listed in a user's `roles`:
 **workspace-admin**, which a user holds in the workspaces they manage, and **important-user**,

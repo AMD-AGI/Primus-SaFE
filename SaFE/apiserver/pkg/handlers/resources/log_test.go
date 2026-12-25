@@ -945,13 +945,11 @@ func TestCreateDumpLogJobInternal(t *testing.T) {
 }
 
 // The job of another workload is never taken for the workload's own, whose logs its endpoint would give away: long ids
-// that differ only at the end have jobs of their own, and a job of the same name for another workload is refused.
+// that differ only at the end have jobs of their own.
 func TestDumpLogJobIsOfTheWorkload(t *testing.T) {
 	long := strings.Repeat("a", 57)
 	first, second := newWorkloadForLog(long+"-bcdfg", "c1", "ws-1"), newWorkloadForLog(long+"-bzzzz", "c1", "ws-1")
-	taken := succeededDumpLogJob("down-wl-1", "https://s3/other.tar.gz")
-	taken.Spec.Inputs = []v1.Parameter{{Name: v1.ParameterWorkload, Value: "down-wl-1"}}
-	h, user := newAdminHandlerWithObjects(first, second, taken)
+	h, user := newAdminHandlerWithObjects(first, second)
 	req := &view.DownloadWorkloadLogRequest{TimeoutSecond: 60}
 	names := map[string]bool{}
 	for _, w := range []*v1.Workload{first, second, first} {
@@ -962,8 +960,16 @@ func TestDumpLogJobIsOfTheWorkload(t *testing.T) {
 		names[job.Name] = true
 	}
 	testifyassert.Len(t, names, 2)
-	_, err := h.createDumpLogJobInternal(t.Context(), newWorkloadForLog("wl-1", "c1", "ws-1"), user, req)
-	testifyassert.Error(t, err)
+	// A workload created again under the id of a deleted one, which may have been another user's, has another job.
+	again := first.DeepCopy()
+	again.CreationTimestamp = metav1.NewTime(time.Date(2026, 12, 25, 0, 0, 0, 0, time.UTC))
+	elsewhere := first.DeepCopy()
+	elsewhere.Spec.Workspace = "ws-2"
+	for _, w := range []*v1.Workload{again, elsewhere} {
+		job, err := h.createDumpLogJobInternal(t.Context(), w, user, req)
+		testifyassert.NoError(t, err)
+		testifyassert.False(t, names[job.Name], job.Name)
+	}
 }
 
 func TestWaitForDumpLogJobCompletion(t *testing.T) {
@@ -1009,8 +1015,7 @@ func TestDownloadWorkloadLogHandler(t *testing.T) {
 		wl := newWorkloadForLog("wl-1", "c1", "ws-1")
 		// Pre-seed the dump-log job so createDumpLogJobInternal returns it and
 		// waitForDumpLogJobCompletion immediately reads the endpoint output.
-		dumpJob := succeededDumpLogJob("down-wl-1", "https://s3/wl-1.tar.gz")
-		dumpJob.Spec.Inputs = []v1.Parameter{{Name: v1.ParameterWorkload, Value: "wl-1"}}
+		dumpJob := succeededDumpLogJob(dumpLogJobId(wl), "https://s3/wl-1.tar.gz")
 		h, user := newAdminHandlerWithObjects(wl, dumpJob)
 
 		rsp := httptest.NewRecorder()
