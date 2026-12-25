@@ -59,11 +59,25 @@ Every account has a **type** and a set of **roles**.
 | `system-admin` | Full control of all resources (users, workspaces, nodes, clusters). |
 | `system-admin-readonly` | Can view everything platform-wide, but cannot create/update/delete. |
 | `self-read` | Can read the user's own account record and nothing else. Meant for a deployment where a new user holds no access until an administrator grants it (see below). |
+| `isolated-user` | A user who works with their own workloads only, such as the account of an agent: submits workloads in the workspaces they've been granted, and sees, changes and opens a shell in their own. The workloads of others, with their logs and shells, are closed to them. The public resources (workspaces, clusters, nodes, flavors, models, images) are open to them as to `default`. |
+
+`isolated-user` takes the place of `default` and of the `base_roles`. When an identity service signs users in, it is set
+there, on the **Accounts** page; otherwise in the **Roles** of the user here. Set it before you give the user a workspace,
+and stop the workloads the user already has: the limits on what a container mounts apply to new workloads. Such a user:
+
+- gets empty volumes in place of the node paths that a template mounts, such as `/var/log`, and no hang check, which reads
+  the logs there;
+- cannot run privileged containers, nor MonarchJob, InferaDeployment and DynamoDeployment, whose Pods read the other Pods
+  of the workspace, and cannot choose the `workloadId`;
+- sees nodes, alerts, GPU statistics and saved images without the workloads of others. The evaluation tasks, the
+  post-training runs, the GitHub workflow runs and the pages that read `/lens/v1` are closed, because they cover the
+  workloads of every user.
 
 Two more roles apply **per workspace** and are never listed in a user's `roles`:
 **workspace-admin**, which a user holds in the workspaces they manage, and **important-user**,
 which a workspace manager or a `system-admin` switches on for a member in the **Members** tab of the
-workspace detail. An important user gets high-priority and privileged workloads in that workspace.
+workspace detail. An important user gets high-priority and privileged workloads in that workspace;
+one who is an `isolated-user` gets the high priority only.
 
 ### A new user that holds no access yet
 

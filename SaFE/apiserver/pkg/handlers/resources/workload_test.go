@@ -20,6 +20,7 @@ import (
 	testifyassert "github.com/stretchr/testify/assert"
 
 	commonconfig "github.com/AMD-AIG-AIMA/SAFE/common/pkg/config"
+	commonerrors "github.com/AMD-AIG-AIMA/SAFE/common/pkg/errors"
 	"github.com/gin-gonic/gin"
 	"github.com/golang/mock/gomock"
 	"github.com/lib/pq"
@@ -1390,7 +1391,11 @@ func Test_getWorkloadPodLog(t *testing.T) {
 		WithStatusSubresource(workload).
 		Build()
 
-	fakeClientSet := k8sfake.NewSimpleClientset()
+	podOf := func(name, workloadId string) *corev1.Pod {
+		return &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: workspaceId,
+			Labels: map[string]string{v1.WorkloadIdLabel: workloadId}}}
+	}
+	fakeClientSet := k8sfake.NewSimpleClientset(podOf(podName, workloadId), podOf("pod-of-another", "another-workload"))
 
 	// Create clientManager with cluster's clientset
 	clientManager := commonutils.NewObjectManager()
@@ -1426,6 +1431,13 @@ func Test_getWorkloadPodLog(t *testing.T) {
 	assert.Equal(t, podlog.Namespace, "test-workspace")
 	assert.Equal(t, len(podlog.Logs), 1)
 	assert.Equal(t, podlog.Logs[0], "fake logs")
+
+	// The pod of another workload is not found, though it is in the same workspace.
+	c.Params = gin.Params{{Key: common.PodId, Value: "pod-of-another"}}
+	_, err = h.getWorkloadPodLog(c)
+	assert.Assert(t, commonerrors.IsNotFound(err), "%v", err)
+	_, err = h.getWorkloadPodContainers(c)
+	assert.Assert(t, commonerrors.IsNotFound(err), "%v", err)
 }
 
 // Test_getWorkloadPodContainers tests getting pod containers for a workload
@@ -1455,6 +1467,7 @@ func Test_getWorkloadPodContainers(t *testing.T) {
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      podName,
 			Namespace: workspaceId,
+			Labels:    map[string]string{v1.WorkloadIdLabel: workloadId},
 		},
 		Spec: corev1.PodSpec{
 			Containers: []corev1.Container{

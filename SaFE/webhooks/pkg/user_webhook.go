@@ -166,7 +166,8 @@ func (m *UserMutator) mutateLabels(user *v1.User) {
 // 1. System admin users only keep SystemAdminRole
 // 2. Remove duplicate roles
 // 3. Filter out WorkspaceAdminRole (not allowed)
-// 4. Add the base roles (users.base_roles, [default] unless configured) for non-system admins if missing
+// 4. Add the base roles (users.base_roles, [default] unless configured) for non-system admins if missing,
+// or remove them and the default role when the user holds a role in place of them
 func (m *UserMutator) mutateRoles(user *v1.User) {
 	switch {
 	case user.IsSystemAdmin() && len(user.Spec.Roles) > 1:
@@ -187,6 +188,7 @@ func (m *UserMutator) mutateRoles(user *v1.User) {
 	}
 	if !user.IsSystemAdmin() {
 		user.Spec.Roles = append(user.Spec.Roles, commonuser.MissingBaseRoles(user.Spec.Roles)...)
+		user.Spec.Roles = commonuser.WithoutReplacedRoles(user.Spec.Roles)
 	}
 }
 

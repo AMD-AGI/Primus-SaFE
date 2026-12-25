@@ -7,6 +7,7 @@ package webhooks
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -1225,6 +1226,83 @@ func TestWorkloadValidateImmutableFields(t *testing.T) {
 	accountChanged := validWorkload()
 	v1.SetAnnotation(accountChanged, v1.UserAccountAnnotation, "other")
 	assert.Assert(t, v.validateImmutableFields(accountChanged, accountOld) != nil)
+
+	marked := validWorkload()
+	v1.SetAnnotation(marked, v1.WorkloadNodeVolumesOffAnnotation, v1.TrueStr)
+	assert.NilError(t, v.validateImmutableFields(marked.DeepCopy(), marked))
+	assert.ErrorContains(t, v.validateImmutableFields(marked, validWorkload()), v1.WorkloadNodeVolumesOffAnnotation)
+	assert.ErrorContains(t, v.validateImmutableFields(validWorkload(), marked), v1.WorkloadNodeVolumesOffAnnotation)
+}
+
+// TestWorkloadMutateNodeVolumes verifies that the workloads of an isolated user get no node paths of the template, that
+// those of other users do, and that a workload is refused while its user cannot be read.
+func TestWorkloadMutateNodeVolumes(t *testing.T) {
+	userWith := func(name string, role v1.UserRole) *v1.User {
+		return &v1.User{ObjectMeta: metav1.ObjectMeta{Name: name}, Spec: v1.UserSpec{Roles: []v1.UserRole{role}}}
+	}
+	readable := fake.NewClientBuilder().WithScheme(newScheme(t)).
+		WithObjects(userWith("isolated", v1.IsolatedUserRole), userWith("member", v1.DefaultRole)).Build()
+	for user, want := range map[string]bool{"isolated": true, "member": false, "unknown": false, "": false} {
+		w := validWorkload()
+		v1.SetLabel(w, v1.UserIdLabel, user)
+		assert.NilError(t, (&WorkloadMutator{Client: readable}).mutateOnCreation(context.Background(), w))
+		assert.Equal(t, v1.IsNodeVolumesOff(w), want, "user %q", user)
+	}
+	unreadable := interceptor.NewClient(readable, interceptor.Funcs{
+		Get: func(ctx context.Context, cli client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+			if _, ok := obj.(*v1.User); ok {
+				return errors.New("not reachable")
+			}
+			return cli.Get(ctx, key, obj, opts...)
+		}})
+	w := validWorkload()
+	v1.SetLabel(w, v1.UserIdLabel, "member")
+	assert.ErrorContains(t, (&WorkloadMutator{Client: unreadable}).mutateOnCreation(context.Background(), w), "not reachable")
+}
+
+// TestWorkloadOfAnIsolatedUserIsRefused verifies that an isolated user gets no workload that reaches the containers of
+// others, whoever creates it: of a kind whose Pods read the Pods of the workspace, or with privileged containers.
+func TestWorkloadOfAnIsolatedUserIsRefused(t *testing.T) {
+	kind := func(k string) func(*v1.Workload) {
+		return func(w *v1.Workload) { w.Spec.GroupVersionKind.Kind = k }
+	}
+	dockerIn := func(workspace string) func(*v1.Workload) {
+		return func(w *v1.Workload) {
+			w.Spec.Workspace = workspace
+			v1.SetAnnotation(w, v1.WorkloadDockerInPodAnnotation, v1.TrueStr)
+		}
+	}
+	external := &v1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: "external"}}
+	v1.SetLabel(external, v1.WorkspaceExternalLabel, v1.TrueStr)
+	v := &WorkloadValidator{Client: fake.NewClientBuilder().WithScheme(newScheme(t)).
+		WithObjects(&v1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: "own"}}, external).Build()}
+	for name, tt := range map[string]struct {
+		change  func(*v1.Workload)
+		refused bool
+	}{
+		"plain":            {func(*v1.Workload) {}, false},
+		"MonarchJob":       {kind(common.MonarchJob), true},
+		"InferaDeployment": {kind(common.InferaDeploymentKind), true},
+		"DynamoDeployment": {kind(common.DynamoDeploymentKind), true},
+		"privileged kind":  {kind(common.UnifiedJobKind), true},
+		"privileged":       {func(w *v1.Workload) { v1.SetAnnotation(w, v1.WorkloadPrivilegedAnnotation, v1.TrueStr) }, true},
+		"Docker in Pod":    {dockerIn("own"), true},
+		"Docker of a node": {dockerIn("external"), false},
+	} {
+		for _, isolated := range []bool{true, false} {
+			w := fullValidWorkload()
+			tt.change(w)
+			if isolated {
+				v1.SetAnnotation(w, v1.WorkloadNodeVolumesOffAnnotation, v1.TrueStr)
+			}
+			err := v.validateIsolation(context.Background(), w)
+			assert.Equal(t, err != nil, isolated && tt.refused, "%s, isolated %v: %v", name, isolated, err)
+		}
+	}
+	w := fullValidWorkload()
+	kind(common.MonarchJob)(w)
+	v1.SetAnnotation(w, v1.WorkloadNodeVolumesOffAnnotation, v1.TrueStr)
+	assert.ErrorContains(t, v.validateOnCreation(context.Background(), w), "isolated user")
 }
 
 // TestWorkloadValidateScope verifies scope validation.

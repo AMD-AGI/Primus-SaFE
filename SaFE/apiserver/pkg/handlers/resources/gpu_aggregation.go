@@ -18,6 +18,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
+	"github.com/AMD-AIG-AIMA/SAFE/apiserver/pkg/handlers/authority"
 	apiutils "github.com/AMD-AIG-AIMA/SAFE/apiserver/pkg/utils"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/common"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/dataplaneclient"
@@ -167,7 +168,25 @@ func (h *Handler) authorizeGPUHourlyStats(c *gin.Context, cluster, dimension str
 	if ws.Spec.Cluster != cluster {
 		return commonerrors.NewNotFoundWithMessage(fmt.Sprintf("workspace %s is not in cluster %s", workspace, cluster))
 	}
-	if dimension != dataplaneclient.DimensionWorkload || opts.WorkloadName == "" {
+	if dimension != dataplaneclient.DimensionWorkload {
+		return nil
+	}
+	own, err := h.accessController.OwnWorkloadsOnly(c)
+	if err != nil {
+		return err
+	}
+	if own != "" {
+		// Without a name the statistics are those of every workload of the workspace.
+		if opts.WorkloadName == "" {
+			return commonerrors.NewForbidden(authority.ErrOwnWorkloadsOnly)
+		}
+		if workload, err := h.getWorkloadForAuth(c.Request.Context(), opts.WorkloadName); err != nil {
+			return err
+		} else if v1.GetUserId(workload) != own {
+			return commonerrors.NewForbidden(authority.ErrOwnWorkloadsOnly)
+		}
+	}
+	if opts.WorkloadName == "" {
 		return nil
 	}
 	uid, workloadWorkspace, err := h.workloadRef(c.Request.Context(), opts.WorkloadName)

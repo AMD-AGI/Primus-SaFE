@@ -404,3 +404,23 @@ func TestUserCreatedWithoutRolesIsAdmitted(t *testing.T) {
 		assert.NilError(t, v.validateOnCreation(context.Background(), user))
 	}
 }
+
+// The isolated user role takes the place of the default role on every write of a user, and the default role comes back
+// when it is removed.
+func TestUserMutateRolesIsolatedUser(t *testing.T) {
+	m := &UserMutator{}
+	user := validUser("u1")
+	user.Spec.Roles = []v1.UserRole{v1.DefaultRole, v1.IsolatedUserRole}
+	m.mutateRoles(user)
+	assert.DeepEqual(t, user.Spec.Roles, []v1.UserRole{v1.IsolatedUserRole})
+	m.mutateRoles(user)
+	assert.DeepEqual(t, user.Spec.Roles, []v1.UserRole{v1.IsolatedUserRole})
+	user.Spec.Roles = []v1.UserRole{"long-runtime"}
+	m.mutateRoles(user)
+	assert.DeepEqual(t, user.Spec.Roles, []v1.UserRole{"long-runtime", v1.DefaultRole})
+
+	// As the base role it takes the place of the default role on the first write.
+	setUsersConfig(t, "isolated-user", "unset")
+	m.mutateRoles(user)
+	assert.DeepEqual(t, user.Spec.Roles, []v1.UserRole{"long-runtime", v1.IsolatedUserRole})
+}

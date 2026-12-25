@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
 	commonconfig "github.com/AMD-AIG-AIMA/SAFE/common/pkg/config"
@@ -148,4 +149,27 @@ func TestApplyOverlayLeavesOtherUsersAlone(t *testing.T) {
 	require.Same(t, u, ApplyOverlay(context.Background(), u))
 	ctx := WithOverlay(context.Background(), MapGroups("someone-else", nil, overlayMappings, false))
 	require.Same(t, u, ApplyOverlay(ctx, u))
+}
+
+// A user who stores the isolated user role does not hold the default role, also when a team grants a workspace, and a
+// system administrator holds that role alone.
+func TestApplyOverlayIsolatedUser(t *testing.T) {
+	user := &v1.User{ObjectMeta: metav1.ObjectMeta{Name: "agent"}, Spec: v1.UserSpec{Roles: []v1.UserRole{v1.DefaultRole, v1.IsolatedUserRole}}}
+	o := &Overlay{UserId: "agent"}
+	AddTeams(o, []string{"t1"}, func(string) map[string]v1.WorkspaceTeamRole {
+		return map[string]v1.WorkspaceTeamRole{"ws-a": v1.WorkspaceTeamMember}
+	})
+	require.Contains(t, o.Roles, v1.DefaultRole)
+	got := ApplyOverlay(WithOverlay(context.Background(), o), user)
+	require.Equal(t, []v1.UserRole{v1.IsolatedUserRole}, got.Spec.Roles)
+	require.True(t, commonuser.HasWorkspaceRight(got, "ws-a"))
+	require.Equal(t, got.Spec.Roles, ApplyOverlay(WithOverlay(context.Background(), o), got).Spec.Roles)
+
+	// As the base role it takes the place of a stored default role.
+	setBaseRoles(t, "isolated-user")
+	stored := &v1.User{ObjectMeta: metav1.ObjectMeta{Name: "agent"}, Spec: v1.UserSpec{Roles: []v1.UserRole{v1.DefaultRole}}}
+	require.Equal(t, []v1.UserRole{v1.IsolatedUserRole}, ApplyOverlay(WithOverlay(context.Background(), o), stored).Spec.Roles)
+
+	admin := &Overlay{UserId: "agent", Roles: []v1.UserRole{v1.SystemAdminRole}}
+	require.Equal(t, []v1.UserRole{v1.SystemAdminRole}, ApplyOverlay(WithOverlay(context.Background(), admin), user).Spec.Roles)
 }

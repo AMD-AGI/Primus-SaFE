@@ -275,6 +275,14 @@ func TestExternalModeRefusesCredentialAndRoleWrites(t *testing.T) {
 			},
 		},
 		{
+			name: "isolate a user",
+			req: guardRequest{method: http.MethodPatch, path: "/api/v1/users/t-grant",
+				body: `{"roles":["isolated-user"]}`, bearer: "idp-admin"},
+			after: func(t *testing.T, _ *httptest.ResponseRecorder) {
+				assert.Equal(t, []v1.UserRole{v1.DefaultRole}, storedRoles(t, "t-grant"))
+			},
+		},
+		{
 			name: "swap a stored platform role for the other one",
 			req: guardRequest{method: http.MethodPatch, path: "/api/v1/users/t-swap",
 				body: `{"roles":["default","system-admin-readonly"]}`, bearer: "idp-admin"},
@@ -812,4 +820,32 @@ func TestPatchUserEchoedRestrictionKeepsAConcurrentFreeze(t *testing.T) {
 	rsp = callTeamsBody(context.Background(), h.PatchUser, "admin", "target", `{"restrictedType":0}`, "")
 	require.Equal(t, http.StatusOK, rsp.Code, rsp.Body.String())
 	require.Equal(t, v1.UserNormal, stored().Spec.RestrictedType)
+}
+
+// In external mode a patch that echoes the roles does not take back an isolation that SCIM stores between the read of the
+// patch and its retry.
+func TestPatchUserEchoedRolesKeepAConcurrentIsolation(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	isolated := false
+	funcs := interceptor.Funcs{
+		Update: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.UpdateOption) error {
+			if u, ok := obj.(*v1.User); ok && u.Name == "target" && !isolated {
+				isolated = true
+				current := &v1.User{}
+				require.NoError(t, c.Get(ctx, client.ObjectKeyFromObject(u), current))
+				current.Spec.Roles = []v1.UserRole{v1.IsolatedUserRole}
+				require.NoError(t, c.Update(ctx, current))
+				return apierrors.NewConflict(v1.SchemeGroupVersion.WithResource("users").GroupResource(), u.Name, errors.New("changed"))
+			}
+			return c.Update(ctx, obj, opts...)
+		},
+	}
+	h := newChartTeamsHandler(t, funcs, genUserFixture("target", []v1.UserRole{v1.DefaultRole}, nil, nil),
+		genUserFixture("admin", []v1.UserRole{v1.SystemAdminRole}, nil, nil))
+	setTeamsConfig(t, "auth.mode", "external")
+	rsp := callTeamsBody(context.Background(), h.PatchUser, "admin", "target", `{"roles":["default"],"avatarUrl":"http://avatar"}`, "")
+	require.Equal(t, http.StatusForbidden, rsp.Code, rsp.Body.String())
+	got := &v1.User{}
+	require.NoError(t, h.Get(context.Background(), client.ObjectKey{Name: "target"}, got))
+	require.Equal(t, []v1.UserRole{v1.IsolatedUserRole}, got.Spec.Roles)
 }

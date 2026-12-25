@@ -1536,21 +1536,36 @@ func TestBuildEnvironmentGpuAndSupervised(t *testing.T) {
 	assert.Assert(t, len(envs) > 5)
 }
 
-// External pods have no kubelet log layout for the hang check to read, so supervision
-// env is not rendered for them.
-func TestBuildEnvironmentSkipsSupervisionForExternal(t *testing.T) {
+// External pods and pods without node volumes have no kubelet log layout for the hang check to
+// read, so supervision env is not rendered for them.
+func TestBuildEnvironmentSkipsSupervisionWithoutPodLogs(t *testing.T) {
 	commonconfig.SetValue("workload.hang_check_interval", "1200")
 	defer commonconfig.SetValue("workload.hang_check_interval", "")
-	w := &v1.Workload{ObjectMeta: metav1.ObjectMeta{Name: "w"}}
-	w.Spec.Workspace = "ws"
-	w.Spec.IsSupervised = true
-	w.Status.ExternalExecution = &v1.WorkloadExternalExecution{ClaimId: "claim-1"}
-	envs, err := buildEnvironment(w, nil, -1)
-	assert.NilError(t, err)
-	for _, raw := range envs {
-		name := raw.(map[string]interface{})["name"]
-		assert.Assert(t, name != "ENABLE_SUPERVISE" && name != "HANG_CHECK_INTERVAL",
-			"external pod rendered %v", name)
+	for name, tt := range map[string]struct {
+		mutate func(*v1.Workload)
+		want   int
+	}{
+		"own nodes": {func(*v1.Workload) {}, 2},
+		"external": {func(w *v1.Workload) {
+			w.Status.ExternalExecution = &v1.WorkloadExternalExecution{ClaimId: "claim-1"}
+		}, 0},
+		"node volumes off": {func(w *v1.Workload) {
+			v1.SetAnnotation(w, v1.WorkloadNodeVolumesOffAnnotation, v1.TrueStr)
+		}, 0},
+	} {
+		w := &v1.Workload{ObjectMeta: metav1.ObjectMeta{Name: "w"}}
+		w.Spec.Workspace = "ws"
+		w.Spec.IsSupervised = true
+		tt.mutate(w)
+		envs, err := buildEnvironment(w, nil, -1)
+		assert.NilError(t, err)
+		got := 0
+		for _, raw := range envs {
+			if env := raw.(map[string]interface{})["name"]; env == "ENABLE_SUPERVISE" || env == "HANG_CHECK_INTERVAL" {
+				got++
+			}
+		}
+		assert.Equal(t, got, tt.want, name)
 	}
 }
 

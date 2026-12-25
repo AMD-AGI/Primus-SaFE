@@ -812,7 +812,8 @@ func TestAuthConfig(t *testing.T) {
 	viper.Set("auth.group_mappings", []map[string]any{{"group": "admins", "roles": []string{"system-admin"}, "workspaces": []string{"w1"}}})
 	maps, err := GetAuthGroupMappings()
 	testifyassert.NoError(t, err)
-	testifyassert.Equal(t, []AuthGroupMapping{{Group: "admins", Roles: []string{"system-admin"}, Workspaces: []string{"w1"}}}, maps)
+	testifyassert.Equal(t, []AuthGroupMapping{{Group: "admins", Roles: []string{"system-admin"}, Workspaces: []string{"w1"}},
+		{Group: "isolated-user", Roles: []string{"isolated-user"}}}, maps, "the group of the isolated users needs no configuration")
 
 	viper.Set("auth.authenticators", "not a list")
 	_, err = GetAuthenticators()

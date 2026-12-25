@@ -1343,13 +1343,17 @@ func GetAuthenticators() ([]AuthenticatorConfig, error) {
 	return list, nil
 }
 
-// GetAuthGroupMappings returns the group to role mappings.
+// isolatedUser is the platform group of the identity service that isolates a user, and the role of the same name.
+const isolatedUser = "isolated-user"
+
+// GetAuthGroupMappings returns the group to role mappings: those configured, and the group isolated-user to the role of
+// the same name. This one needs no configuration, because without it such a user would silently keep the default role.
 func GetAuthGroupMappings() ([]AuthGroupMapping, error) {
 	var list []AuthGroupMapping
 	if err := viper.UnmarshalKey(authGroupMappings, &list); err != nil {
 		return nil, fmt.Errorf("reading %s: %w", authGroupMappings, err)
 	}
-	return list, nil
+	return append(list, AuthGroupMapping{Group: isolatedUser, Roles: []string{isolatedUser}}), nil
 }
 
 // GetAuthKeyActors returns auth.key_actors: the client ids of the parties that may, with a delegated token,

@@ -44,6 +44,7 @@ import (
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/quantity"
 	commonquantity "github.com/AMD-AIG-AIMA/SAFE/common/pkg/quantity"
 	commonquota "github.com/AMD-AIG-AIMA/SAFE/common/pkg/quota"
+	commonuser "github.com/AMD-AIG-AIMA/SAFE/common/pkg/user"
 	commonutils "github.com/AMD-AIG-AIMA/SAFE/common/pkg/utils"
 	commonworkload "github.com/AMD-AIG-AIMA/SAFE/common/pkg/workload"
 	"github.com/AMD-AIG-AIMA/SAFE/utils/pkg/floatutil"
@@ -131,6 +132,9 @@ func (m *WorkloadMutator) mutateOnCreation(ctx context.Context, workload *v1.Wor
 	workspace, _ := getWorkspace(ctx, m.Client, workload.Spec.Workspace)
 	m.mutateGvk(workload)
 	m.mutateMeta(ctx, workload, workspace)
+	if err := m.mutateNodeVolumes(ctx, workload); err != nil {
+		return err
+	}
 	if err := m.mutateCICDChildDockerInPod(ctx, workload); err != nil {
 		return err
 	}
@@ -320,6 +324,23 @@ func (m *WorkloadMutator) mutateEphemeralRunnerWorkspaceStorage(ctx context.Cont
 	}
 	v1.SetAnnotation(workload, v1.UseWorkspaceStorageAnnotation,
 		strconv.FormatBool(v1.IsEnableWorkspaceStorage(parent)))
+}
+
+// mutateNodeVolumes keeps the node paths of the template, /var/log among them, out of the workloads of an isolated
+// user: they hold the logs of the other workloads on the node.
+func (m *WorkloadMutator) mutateNodeVolumes(ctx context.Context, workload *v1.Workload) error {
+	userId := v1.GetUserId(workload)
+	if userId == "" {
+		return nil
+	}
+	user := &v1.User{}
+	if err := client.IgnoreNotFound(m.Get(ctx, types.NamespacedName{Name: userId}, user)); err != nil {
+		return fmt.Errorf("failed to read the user %s of the workload: %w", userId, err)
+	}
+	if commonuser.ReplacesBaseRoles(user.Spec.Roles) {
+		v1.SetAnnotation(workload, v1.WorkloadNodeVolumesOffAnnotation, v1.TrueStr)
+	}
+	return nil
 }
 
 // mutateUserAccount stamps the submitter account from the User CR preferred name.
@@ -1487,6 +1508,9 @@ func (v *WorkloadValidator) Handle(ctx context.Context, req admission.Request) a
 
 // validateOnCreation validates workload spec, resources, scope and cron jobs on creation.
 func (v *WorkloadValidator) validateOnCreation(ctx context.Context, workload *v1.Workload) error {
+	if err := v.validateIsolation(ctx, workload); err != nil {
+		return err
+	}
 	if err := v.validateCommon(ctx, workload, nil); err != nil {
 		return err
 	}
@@ -1507,6 +1531,27 @@ func (v *WorkloadValidator) validateOnCreation(ctx context.Context, workload *v1
 	}
 	if err := v.validateWorkloadNodes(ctx, workload); err != nil {
 		return err
+	}
+	return nil
+}
+
+// validateIsolation refuses a workload of an isolated user, which has the node volumes off, that reaches the containers of
+// others: of a kind whose Pods read the Pods of the workspace, or with privileged containers.
+func (v *WorkloadValidator) validateIsolation(ctx context.Context, workload *v1.Workload) error {
+	if !v1.IsNodeVolumesOff(workload) {
+		return nil
+	}
+	refused := commonworkload.HasPodReaderTemplate(workload) || commonworkload.RunsPrivileged(workload)
+	if !refused && commonworkload.DockerInPodNeedsGrant(workload, nil) {
+		workspace, err := getWorkspace(ctx, v.Client, workload.Spec.Workspace)
+		if err != nil {
+			return err
+		}
+		refused = commonworkload.DockerInPodNeedsGrant(workload, workspace)
+	}
+	if refused {
+		return commonerrors.NewForbidden(fmt.Sprintf("an isolated user cannot have this %s workload: it reaches the containers of other users",
+			workload.SpecKind()))
 	}
 	return nil
 }
@@ -2791,6 +2836,9 @@ func (v *WorkloadValidator) validateImmutableFields(newWorkload, oldWorkload *v1
 		v1.GetAnnotation(newWorkload, v1.WorkloadHostPathReadWriteAnnotation) !=
 			v1.GetAnnotation(oldWorkload, v1.WorkloadHostPathReadWriteAnnotation) {
 		return field.Forbidden(field.NewPath("annotations").Key(v1.WorkloadHostPathReadWriteAnnotation), "immutable")
+	}
+	if v1.IsNodeVolumesOff(newWorkload) != v1.IsNodeVolumesOff(oldWorkload) {
+		return field.Forbidden(field.NewPath("annotations").Key(v1.WorkloadNodeVolumesOffAnnotation), "immutable")
 	}
 	// A read-write hostpath is admitted only with workspace storage off.
 	if readWrite, _ := v1.ReadWriteHostPaths(newWorkload); len(readWrite) > 0 &&

@@ -688,6 +688,11 @@ func IsReadWriteHostPath(obj metav1.Object, hostpath string) bool {
 	return false
 }
 
+// IsNodeVolumesOff reports whether the workload gets empty volumes for the node paths of its template.
+func IsNodeVolumesOff(obj metav1.Object) bool {
+	return GetAnnotation(obj, WorkloadNodeVolumesOffAnnotation) == TrueStr
+}
+
 func IsForceHostNetwork(obj metav1.Object) bool {
 	return GetAnnotation(obj, ForceHostNetworkAnnotation) == TrueStr
 }

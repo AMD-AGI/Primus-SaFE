@@ -225,7 +225,8 @@ func (a *AccessController) authorize(in AccessInput) error {
 
 // rolesGrant reports whether one of the user's roles, the workspace administrator role in a
 // workspace the user manages, or the important user role in a workspace where the user is a
-// member and an important user, grants the verb on the resource.
+// member and an important user, grants the verb on the resource. The last one grants no privileged
+// workloads to an isolated user: their containers reach those of others on the node.
 func (a *AccessController) rolesGrant(in AccessInput,
 	resourceKind, resourceName string, isOwner, isWorkspaceUser bool) bool {
 	for _, r := range in.Roles {
@@ -250,7 +251,8 @@ func (a *AccessController) rolesGrant(in AccessInput,
 			}
 		}
 	}
-	if isWorkspaceUser && commonuser.IsWorkspaceImportant(in.User, in.Workspaces...) {
+	if isWorkspaceUser && commonuser.IsWorkspaceImportant(in.User, in.Workspaces...) &&
+		(resourceKind != WorkloadPrivilegedKind || !commonuser.ReplacesBaseRoles(in.User.Spec.Roles)) {
 		role := &v1.Role{}
 		if err := a.Get(in.Context, client.ObjectKey{Name: string(v1.ImportantUserRole)}, role); err == nil {
 			rules := a.getPolicyRules(role, resourceKind, resourceName, isOwner, isWorkspaceUser)

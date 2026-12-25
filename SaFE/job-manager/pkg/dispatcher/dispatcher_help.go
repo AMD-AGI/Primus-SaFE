@@ -931,6 +931,17 @@ func hostPathSource(workload *v1.Workload, workspace *v1.Workspace, hostpath str
 	}
 }
 
+// emptyNodeVolumes replaces the hostPath volumes of a template by empty volumes, which the containers mount
+// in the same places.
+func emptyNodeVolumes(volumes []interface{}) {
+	for i := range volumes {
+		if vol, ok := volumes[i].(map[string]interface{}); ok && vol["hostPath"] != nil {
+			delete(vol, "hostPath")
+			vol["emptyDir"] = map[string]interface{}{}
+		}
+	}
+}
+
 // checkPrivilegedVolumeHostPath refuses to mount a hostpath entry that reaches a workspace volume
 // with requiresPrivilegedGrant (commonworkload.PrivilegedVolumeOverlapping) into a workload whose
 // creator was not found to hold the workload/privileged grant: neither privileged nor marked by
@@ -998,6 +1009,10 @@ func modifyVolumes(obj *unstructured.Unstructured, workload *v1.Workload, worksp
 
 	maxId := 0
 	hasNewVolume := false
+	if v1.IsNodeVolumesOff(workload) {
+		emptyNodeVolumes(volumes)
+		hasNewVolume = len(volumes) > 0
+	}
 	if workspace != nil && v1.IsEnableWorkspaceStorage(workload) {
 		for _, vol := range workspace.Spec.Volumes {
 			if vol.Id > maxId {
@@ -1590,9 +1605,9 @@ func buildEnvironment(workload *v1.Workload, workspace *v1.Workspace, resourceId
 		result = addEnvVar(result, workload, "GPUS_PER_NODE", workload.Spec.Resources[resourceId].GPU)
 	}
 
-	// The hang check reads the kubelet pod log layout under /var/log, which external pods
-	// do not have; supervising them would report healthy jobs as hung.
-	if workload.Spec.IsSupervised && !isExternalWorkload(workload) {
+	// The hang check reads the kubelet pod log layout under /var/log, which external pods and
+	// pods without node volumes do not have; supervising them would report healthy jobs as hung.
+	if workload.Spec.IsSupervised && !isExternalWorkload(workload) && !v1.IsNodeVolumesOff(workload) {
 		result = addEnvVar(result, workload, "ENABLE_SUPERVISE", v1.TrueStr)
 		if commonconfig.GetWorkloadHangCheckInterval() > 0 {
 			result = addEnvVar(result, workload, "HANG_CHECK_INTERVAL",

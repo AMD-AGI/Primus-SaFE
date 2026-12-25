@@ -243,7 +243,8 @@ auth:
   # <namespace>/<name> of the identity service's ServiceAccount. With client_secret set, it is granted get, update
   # and patch on that Secret only. Empty grants nothing.
   identity_service_account: primus-identity/primus-identity
-  # Identity groups mapped to SaFE roles on every request. Never stored on the user. Example:
+  # Identity groups mapped to SaFE roles on every request. Platform roles are never stored on the user. The group
+  # isolated-user needs no entry. Example:
   #   - group: platform-admins
   #     roles: [system-admin]
   group_mappings: []

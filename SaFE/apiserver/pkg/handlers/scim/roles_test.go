@@ -6,6 +6,7 @@
 package scim
 
 import (
+	"slices"
 	"testing"
 
 	"github.com/spf13/viper"
@@ -31,5 +32,25 @@ func TestApplyMappedRolesDropsRolesTheNewGroupsDoNotGrant(t *testing.T) {
 	}
 	if len(user.Spec.Roles) != 1 || user.Spec.Roles[0] != "default" {
 		t.Fatalf("roles %v, want [default]", user.Spec.Roles)
+	}
+}
+
+// TestApplyMappedRolesOfAnIsolatedUser checks that the group isolated-user of the identity service gives the user the role
+// of the same name, and takes it back, without a configured mapping.
+func TestApplyMappedRolesOfAnIsolatedUser(t *testing.T) {
+	user := &v1.User{Spec: v1.UserSpec{Roles: []v1.UserRole{v1.DefaultRole}}}
+	for _, step := range []struct {
+		groups []string
+		want   []v1.UserRole
+	}{
+		{[]string{"isolated-user"}, []v1.UserRole{v1.DefaultRole, v1.IsolatedUserRole}},
+		{[]string{}, []v1.UserRole{v1.DefaultRole}},
+	} {
+		if changed, err := applyMappedRoles(user, step.groups); err != nil || !changed {
+			t.Fatalf("groups %v: changed %v, %v", step.groups, changed, err)
+		}
+		if !slices.Equal(user.Spec.Roles, step.want) {
+			t.Fatalf("groups %v: roles %v, want %v", step.groups, user.Spec.Roles, step.want)
+		}
 	}
 }

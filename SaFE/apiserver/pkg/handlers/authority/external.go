@@ -400,6 +400,10 @@ func (st *externalAuth) ensureUser(ctx context.Context, id *extauth.Identity) (*
 		},
 		Spec: v1.UserSpec{Type: accountType(id)},
 	}
+	// Stored as a SCIM push stores it, for the credentials that carry no groups. Other roles only the request has.
+	if v1.IsContainRole(extauth.MapGroups(id.ID, id.Groups, st.mappings, false).Roles, v1.IsolatedUserRole) {
+		user.Spec.Roles = []v1.UserRole{v1.IsolatedUserRole}
+	}
 	if err = client.IgnoreAlreadyExists(st.client.Create(ctx, user)); err != nil {
 		return nil, err
 	}

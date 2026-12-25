@@ -731,8 +731,8 @@ func directWorkspaceManagers(workspace *v1.Workspace, users []v1.User) []view.Wo
 }
 
 // hasWorkspaceAccess reports whether the user, with the overlay merged in, already holds the workspace:
-// as a system administrator, a manager, or a member that holds the default role, directly or through a
-// team or a group.
+// as a system administrator, a manager, or a member that holds the default role or a role in place of it,
+// directly or through a team or a group.
 func hasWorkspaceAccess(user *v1.User, workspace *v1.Workspace) bool {
 	return user.IsSystemAdmin() ||
 		commonuser.HasWorkspaceManagedRight(user, workspace.Name) ||
@@ -740,10 +740,10 @@ func hasWorkspaceAccess(user *v1.User, workspace *v1.Workspace) bool {
 		commonuser.HasWorkspaceRight(user, workspace.Name) && holdsDefaultRole(user)
 }
 
-// holdsDefaultRole reports whether the user holds the default role, without which a workspace membership
-// grants nothing: stored or merged in, or as a base role every user holds.
+// holdsDefaultRole reports whether the user holds the default role or a role in place of it, without which a
+// workspace membership grants nothing: stored or merged in, or as a base role every user holds.
 func holdsDefaultRole(user *v1.User) bool {
-	return v1.IsContainRole(user.Spec.Roles, v1.DefaultRole) || v1.IsContainRole(commonuser.BaseRoles(), v1.DefaultRole)
+	return commonuser.ReplacesBaseRoles(user.Spec.Roles) || v1.IsContainRole(user.Spec.Roles, v1.DefaultRole) || v1.IsContainRole(commonuser.BaseRoles(), v1.DefaultRole)
 }
 
 // isAccessApprover reports whether the user may decide the requests of the workspace: a system

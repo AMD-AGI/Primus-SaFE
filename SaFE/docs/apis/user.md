@@ -113,7 +113,7 @@ Served when `auth.mode` is `builtin`. External mode does not register this route
 | email | string | Email address                                                 |
 | preferredName | string | Preferred username from the SSO identity provider (the `preferred_username` claim), recorded when the user signs in through SSO. Omitted when none is recorded, e.g. for a default user |
 | type | string | User type: default/sso                                        |
-| roles | []string | User roles. e.g. system-admin, system-admin-readonly, default, self-read (reads the user's own record only) |
+| roles | []string | User roles. e.g. system-admin, system-admin-readonly, default, self-read (reads the user's own record only), isolated-user (works with the user's own workloads only, in place of default) |
 | workspaces | []object | Workspaces the user can access (non-admin only)               |
 | managedWorkspaces | []object | Workspaces the user can manage (non-admin only)               |
 | importantWorkspaces | []string | IDs of the accessible workspaces where the user is an important user (see [Set or Clear an Important User](./workspace.md#9-set-or-clear-an-important-user)) |

@@ -82,10 +82,11 @@ func AddWorkspace(user *v1.User, workspaceNames ...string) bool {
 	return addWorkspace(user, common.UserWorkspaces, workspaceNames...)
 }
 
-// AddDefaultRole adds the default role to a user who is not a system administrator and does not hold it.
-// It reports whether the roles changed.
+// AddDefaultRole adds the default role to a user who is not a system administrator and holds neither it nor
+// a role in place of it. It reports whether the roles changed.
 func AddDefaultRole(user *v1.User) bool {
-	if user == nil || user.IsSystemAdmin() || v1.IsContainRole(user.Spec.Roles, v1.DefaultRole) {
+	if user == nil || user.IsSystemAdmin() || v1.IsContainRole(user.Spec.Roles, v1.DefaultRole) ||
+		ReplacesBaseRoles(user.Spec.Roles) {
 		return false
 	}
 	user.Spec.Roles = append(user.Spec.Roles, v1.DefaultRole)

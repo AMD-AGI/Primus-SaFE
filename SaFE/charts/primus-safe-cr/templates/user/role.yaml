@@ -221,7 +221,8 @@ metadata:
     meta.helm.sh/release-namespace: {{ .Release.Namespace }}
 # Applied by the apiserver, like workspace-admin, only in the workspaces where the user is an
 # important user (users' resources.importantWorkspaces); it is not assigned in a user's roles.
-# It adds high priority and privileged workloads to what the default role grants there.
+# It adds high priority and privileged workloads to what the default role grants there, and to an
+# isolated user high priority only.
 rules:
 - resources:
     - workload/high-priority
@@ -265,3 +266,109 @@ rules:
     - owner
   verbs:
     - get
+---
+apiVersion: amd.com/v1
+kind: Role
+metadata:
+  name: isolated-user
+  labels:
+    app.kubernetes.io/managed-by: Helm
+  annotations:
+    meta.helm.sh/release-name: {{ .Release.Name }}
+    meta.helm.sh/release-namespace: {{ .Release.Namespace }}
+# The role of a user who works with their own workloads only, such as the account of an agent. With the identity
+# service it is set there, as the platform group of the same name. It is held in
+# place of the default role: a user who has it is given neither the default role nor the base roles. In the
+# user's workspaces it creates workloads, and gives no access to the workloads of others: no list, details,
+# logs, service or SSH/webshell. It grants no workload whose template runs privileged containers. The public
+# resources (workspaces, nodes, clusters, flavors, addons, models, images) are those of the default role.
+rules:
+- resources:
+    - workload
+    - workload/low-priority
+    - workload/med-priority
+    - secret
+    - opsjob
+    - opsjob/preflight
+    - opsjob/download
+    - opsjob/dumplog
+  grantedUsers:
+    - owner
+  verbs:
+    - get
+    - list
+    - update
+    - delete
+    - resume
+# No delete: a user who signs in again after it is created again, without this role.
+- resources:
+    - user
+  grantedUsers:
+    - owner
+  verbs:
+    - get
+    - list
+    - update
+- resources:
+    - workload
+    - workload/low-priority
+    - workload/med-priority
+    - secret
+  grantedUsers:
+    - workspace-user
+  verbs:
+    - create
+# The answer about a node leaves out the workloads of others.
+- resources:
+    - node
+    - workspace
+  grantedUsers:
+    - workspace-user
+  verbs:
+    - get
+    - list
+- resources:
+    - cluster
+    - nodeflavor
+    - nodetemplate
+    - imageregister
+    - addon
+    - addontemplate
+    - addonsuite
+  grantedUsers:
+    - "*"
+  verbs:
+    - get
+    - list
+- resources:
+    - model
+  grantedUsers:
+    - owner
+  verbs:
+    - get
+    - list
+    - update
+    - delete
+- resources:
+    - model
+  grantedUsers:
+    - workspace-user
+  verbs:
+    - create
+    - get
+    - list
+- resources:
+    - publickey
+    - imageimport
+  grantedUsers:
+    - "*"
+  verbs:
+    - "*"
+- resources:
+    - apikeys
+  grantedUsers:
+    - owner
+  verbs:
+    - create
+    - list
+    - delete

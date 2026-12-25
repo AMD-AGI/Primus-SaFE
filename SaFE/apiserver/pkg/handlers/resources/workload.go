@@ -24,12 +24,14 @@ import (
 	"k8s.io/apimachinery/pkg/labels"
 	apitypes "k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/validation"
+	"k8s.io/client-go/kubernetes"
 	"k8s.io/klog/v2"
 	"k8s.io/utils/pointer"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
+	"github.com/AMD-AIG-AIMA/SAFE/apiserver/pkg/extauth"
 	"github.com/AMD-AIG-AIMA/SAFE/apiserver/pkg/handlers/authority"
 	"github.com/AMD-AIG-AIMA/SAFE/apiserver/pkg/handlers/middleware"
 	"github.com/AMD-AIG-AIMA/SAFE/apiserver/pkg/handlers/resources/view"
@@ -43,6 +45,7 @@ import (
 	commonnodes "github.com/AMD-AIG-AIMA/SAFE/common/pkg/nodes"
 	commonpolicy "github.com/AMD-AIG-AIMA/SAFE/common/pkg/policy"
 	commonquota "github.com/AMD-AIG-AIMA/SAFE/common/pkg/quota"
+	commonuser "github.com/AMD-AIG-AIMA/SAFE/common/pkg/user"
 	commonutils "github.com/AMD-AIG-AIMA/SAFE/common/pkg/utils"
 	commonworkload "github.com/AMD-AIG-AIMA/SAFE/common/pkg/workload"
 	"github.com/AMD-AIG-AIMA/SAFE/utils/pkg/backoff"
@@ -160,6 +163,16 @@ func (h *Handler) createWorkload(c *gin.Context) (interface{}, error) {
 		}
 	}
 
+	// The logs and events of a workload are found by its id, so a user who reads their own only does not choose it.
+	if req.WorkloadId != "" {
+		own, err := h.accessController.OwnWorkloadsOnly(c)
+		if err != nil {
+			return nil, err
+		}
+		if own != "" {
+			return nil, commonerrors.NewForbidden("the workloadId cannot be chosen: " + authority.ErrOwnWorkloadsOnly)
+		}
+	}
 	mainWorkload, err := h.generateWorkload(ctx, req, body, requestUser)
 	if err != nil {
 		if status, typed := err.(apierrors.APIStatus); typed &&
@@ -230,6 +243,7 @@ func (h *Handler) createWorkloadImplWithHook(c *gin.Context, workload *v1.Worklo
 			"workspace", workload.Spec.Workspace, "user", c.GetString(common.UserName))
 		return nil, err
 	}
+	authority.IsolateWorkload(c.Request.Context(), requestUser, workload)
 	priorityKind := generatePriority(workload.Spec.Priority)
 	if err = h.authWorkloadAction(c, workload, v1.CreateVerb, priorityKind, requestUser, roles); err != nil {
 		klog.ErrorS(err, "failed to auth workload priority", "workload", workload.Name,
@@ -383,12 +397,15 @@ func (h *Handler) listWorkload(c *gin.Context) (interface{}, error) {
 	if err != nil {
 		return nil, err
 	}
-	adminWorkload := generateWorkloadForAuth("", "", query.WorkspaceId, query.ClusterId)
-	if err = h.authWorkloadAction(c, adminWorkload, v1.ListVerb, v1.WorkloadKind, requestUser, roles); err != nil {
+	ownOnly, err := h.authWorkloadList(c, query, requestUser, roles)
+	if err != nil {
 		return nil, err
 	}
 
 	dbSql, orderBy := cvtToListWorkloadSql(query)
+	if ownOnly {
+		dbSql = sqrl.And{dbSql, sqrl.Eq{dbclient.GetFieldTag(dbclient.GetWorkloadFieldTags(), "UserId"): requestUser.Name}}
+	}
 	ctx := c.Request.Context()
 	workloads, err := h.dbClient.SelectWorkloadsForList(ctx, dbSql, orderBy, query.Limit, query.Offset)
 	if err != nil {
@@ -442,6 +459,24 @@ func (h *Handler) listWorkload(c *gin.Context) (interface{}, error) {
 	})
 	result.Items = items
 	return result, nil
+}
+
+// authWorkloadList authorizes the list of the workloads the query names. ownOnly is true for a member of the workspace
+// whose roles let them list their own workloads and not those of others: the list is then limited to their own.
+func (h *Handler) authWorkloadList(c *gin.Context, query *view.ListWorkloadRequest,
+	requestUser *v1.User, roles []*v1.Role) (ownOnly bool, err error) {
+	all := generateWorkloadForAuth("", "", query.WorkspaceId, query.ClusterId)
+	allowed, err := h.workloadActionAllowed(c, all, v1.ListVerb, requestUser, roles)
+	if err != nil || allowed {
+		return false, err
+	}
+	if commonuser.HasWorkspaceRight(extauth.ApplyOverlay(c.Request.Context(), requestUser), query.WorkspaceId) {
+		own := generateWorkloadForAuth("", requestUser.Name, query.WorkspaceId, query.ClusterId)
+		if allowed, err = h.workloadActionAllowed(c, own, v1.ListVerb, requestUser, roles); err != nil || allowed {
+			return allowed, err
+		}
+	}
+	return false, h.authWorkloadAction(c, all, v1.ListVerb, v1.WorkloadKind, requestUser, roles)
 }
 
 // getWorkload implements the logic for retrieving a single workload's detailed information.
@@ -1059,6 +1094,9 @@ func (h *Handler) getWorkloadPodLog(c *gin.Context) (interface{}, error) {
 		return nil, err
 	}
 	podName := strings.TrimSpace(c.Param(common.PodId))
+	if _, err = getPodOfWorkload(c.Request.Context(), k8sClients.ClientSet(), workload, podName); err != nil {
+		return nil, err
+	}
 	mainContainerName := commonworkload.GetMainContainerByPod(workload, workload.SpecKind(), podName)
 	podLogs, err := h.getPodLog(c, k8sClients.ClientSet(),
 		workload.Spec.Workspace, podName, mainContainerName)
@@ -2480,6 +2518,22 @@ func generateWorkloadForAuth(name, userId, workspace, clusterId string) *v1.Work
 	}
 }
 
+// getPodOfWorkload returns a pod of the workload. A pod that belongs to another workload is not found: the caller
+// is authorized for the workload, and the name of the pod comes from the request.
+func getPodOfWorkload(ctx context.Context, clientSet kubernetes.Interface, workload *v1.Workload, podName string) (*corev1.Pod, error) {
+	var err error
+	start := time.Now()
+	pod, err := clientSet.CoreV1().Pods(workload.Spec.Workspace).Get(ctx, podName, metav1.GetOptions{})
+	apimetrics.ObserveDependency("k8s_dataplane", start, &err)
+	if err != nil {
+		return nil, err
+	}
+	if v1.GetWorkloadId(pod) != workload.Name {
+		return nil, commonerrors.NewNotFound("pod", podName)
+	}
+	return pod, nil
+}
+
 func (h *Handler) getWorkloadPodContainers(c *gin.Context) (interface{}, error) {
 	requestUser, err := h.getAndSetUsername(c)
 	if err != nil {
@@ -2516,10 +2570,7 @@ func (h *Handler) getWorkloadPodContainers(c *gin.Context) (interface{}, error) 
 	if err != nil {
 		return nil, err
 	}
-	start := time.Now()
-	pod, err := k8sClients.ClientSet().CoreV1().Pods(
-		adminWorkload.Spec.Workspace).Get(c.Request.Context(), podName, metav1.GetOptions{})
-	apimetrics.ObserveDependency("k8s_dataplane", start, &err)
+	pod, err := getPodOfWorkload(ctx, k8sClients.ClientSet(), adminWorkload, podName)
 	if err != nil {
 		return nil, err
 	}

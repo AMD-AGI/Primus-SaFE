@@ -508,6 +508,10 @@ func (h *Handler) patchUser(c *gin.Context) (interface{}, error) {
 				if targetUser == nil {
 					return commonerrors.NewNotFoundWithMessage(fmt.Sprintf("user %s not found", targetUserId))
 				}
+				// The change it met may have isolated the user.
+				if err := refuseExternalRoleChange(targetUser, req); err != nil {
+					return err
+				}
 			}
 			return innerError
 		}

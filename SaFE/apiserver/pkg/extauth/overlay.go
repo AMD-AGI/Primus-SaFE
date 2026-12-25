@@ -84,10 +84,12 @@ func ApplyOverlay(ctx context.Context, user *v1.User) *v1.User {
 	default:
 		// As the admission webhook keeps it: everyone else holds the base roles (the default
 		// role unless users.base_roles says otherwise). They were not stored for an
-		// administrator, who is an ordinary user once the identity revokes the role.
+		// administrator, who is an ordinary user once the identity revokes the role. A user who
+		// holds a role in place of them holds neither them nor the default role.
 		if missing := commonuser.MissingBaseRoles(u.Spec.Roles); len(missing) > 0 {
 			u.Spec.Roles = append(missing, u.Spec.Roles...)
 		}
+		u.Spec.Roles = commonuser.WithoutReplacedRoles(u.Spec.Roles)
 	}
 	commonuser.AddWorkspace(u, o.Workspaces...)
 	commonuser.AddManagedWorkspace(u, o.Managed...)

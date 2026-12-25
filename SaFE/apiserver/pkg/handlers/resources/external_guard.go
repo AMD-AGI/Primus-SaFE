@@ -50,7 +50,8 @@ func refuseExternalPasswordChange(req *view.PatchUserRequest) error {
 // one that only echoes the roles back or changes the workspaces, is not a grant, and
 // neither is one that removes a stored platform role: external mode ignores the stored
 // platform roles, so removing one cleans up a stale record (it would otherwise count
-// again if auth.mode went back to builtin) and gives nobody more access.
+// again if auth.mode went back to builtin) and gives nobody more access. The isolated user role
+// is neither granted nor removed here: the identity decides it.
 func refuseExternalRoleChange(target *v1.User, req *view.PatchUserRequest) error {
 	if req.Roles == nil {
 		return nil
@@ -59,6 +60,9 @@ func refuseExternalRoleChange(target *v1.User, req *view.PatchUserRequest) error
 		if v1.IsContainRole(*req.Roles, role) && !v1.IsContainRole(target.Spec.Roles, role) {
 			return refuseExternal("granting platform roles")
 		}
+	}
+	if v1.IsContainRole(*req.Roles, v1.IsolatedUserRole) != v1.IsContainRole(target.Spec.Roles, v1.IsolatedUserRole) {
+		return refuseExternal("changing the role " + string(v1.IsolatedUserRole))
 	}
 	return nil
 }

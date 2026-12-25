@@ -214,6 +214,8 @@ type AlertSubject struct {
 	WorkloadID   string `json:"workloadId,omitempty"`
 	WorkloadKind string `json:"workloadKind,omitempty"`
 	Workspace    string `json:"workspace,omitempty"`
+	// Owner is the user a SaFE workload belongs to. It decides who sees the alert and is not in the answer.
+	Owner string `json:"-"`
 }
 
 // AlertItem is an alert of a data plane, identified by its cluster and fingerprint, as its newest firing shows it.

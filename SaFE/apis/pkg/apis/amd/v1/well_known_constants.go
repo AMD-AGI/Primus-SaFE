@@ -436,6 +436,10 @@ const (
 	// mounts read-write; its other hostpath entries are mounted read-only. It is accepted only with
 	// workspace storage off, and it is set on create and cannot be changed afterwards.
 	WorkloadHostPathReadWriteAnnotation = WorkloadPrefix + "hostpath.readwrite"
+	// WorkloadNodeVolumesOffAnnotation set to "true" replaces the node paths that the template of the workload's
+	// kind mounts, such as /var/log, by empty volumes. The admission webhook sets it on create for the workloads of
+	// an isolated user. It cannot be changed afterwards.
+	WorkloadNodeVolumesOffAnnotation = WorkloadPrefix + "node.volumes.off"
 	// WorkloadEgressControlAnnotation set to "true" on a Sandbox gives its Pod the egress sidecar.
 	// It is set on create and cannot be changed afterwards.
 	WorkloadEgressControlAnnotation = "agent-sandbox.io/egress-control"

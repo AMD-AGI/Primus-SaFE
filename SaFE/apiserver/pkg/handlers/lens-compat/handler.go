@@ -82,7 +82,7 @@ func (h *Handler) Register(engine *gin.Engine) {
 		return
 	}
 	group := engine.Group(Prefix)
-	group.Use(middleware.Authorize())
+	group.Use(middleware.Authorize(), middleware.RequireOthersWorkloads())
 	group.Any("/*path", h.proxy)
 	klog.Infof("Registered dynamic proxy route: %s/* -> robustclient.ForCluster(?%s)",
 		Prefix, clusterQueryParam)

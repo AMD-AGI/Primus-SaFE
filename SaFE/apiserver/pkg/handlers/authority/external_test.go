@@ -32,6 +32,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
+	"github.com/AMD-AIG-AIMA/SAFE/apiserver/pkg/extauth"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/common"
 )
 
@@ -866,3 +867,23 @@ func TestExternalFallsThroughToBuiltin(t *testing.T) {
 }
 
 func roleMeta(name string) metav1.ObjectMeta { return metav1.ObjectMeta{Name: name} }
+
+// The record of a user the identity isolates has the role from the first request on, and none of the other roles of the
+// groups. A request with such an identity is limited, and its workloads are marked, also while the record does not have
+// the role yet.
+func TestIsolatedUserOfTheIdentity(t *testing.T) {
+	mappings := []map[string]any{{"group": "platform-admins", "roles": []string{"system-admin"}},
+		{"group": "leads", "roles": []string{"long-runtime"}}}
+	e := newExtEnv(t, mappings, false)
+	c, err := extParse(t, http.MethodGet, "/api/v1/workloads", e.jwt(map[string]any{"groups": []string{"leads", "isolated-user"}}))
+	require.NoError(t, err)
+	require.Contains(t, e.user(extUser).Spec.Roles, v1.IsolatedUserRole)
+	require.NotContains(t, e.user(extUser).Spec.Roles, v1.UserRole("long-runtime"))
+	record := &v1.User{ObjectMeta: metav1.ObjectMeta{Name: extUser}, Spec: v1.UserSpec{Roles: []v1.UserRole{v1.DefaultRole}}}
+	require.NotContains(t, extauth.ApplyOverlay(c.Request.Context(), record).Spec.Roles, v1.DefaultRole)
+
+	admin := newExtEnv(t, mappings, false)
+	_, err = extParse(t, http.MethodGet, "/api/v1/workloads", admin.jwt(nil))
+	require.NoError(t, err)
+	require.NotContains(t, admin.user(extUser).Spec.Roles, v1.IsolatedUserRole)
+}
