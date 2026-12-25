@@ -1840,6 +1840,9 @@ func parseListWorkloadQuery(c *gin.Context) (*view.ListWorkloadRequest, error) {
 	if query.Order == "" {
 		query.Order = dbclient.DESC
 	}
+	if query.EnvValue != "" && isCredentialEnv(strings.TrimSpace(query.EnvKey), query.EnvValue) {
+		return nil, commonerrors.NewBadRequest("envValue: workloads cannot be filtered by the value of a credential")
+	}
 	if query.Description != "" {
 		if desUnescape, err := url.QueryUnescape(query.Description); err == nil {
 			query.Description = desUnescape
@@ -1979,6 +1982,10 @@ func buildOrderBy(sortBy, order string, dbTags map[string]string) []string {
 	var orderBy []string
 	sortBy = strings.TrimSpace(sortBy)
 	sortByTag := dbclient.GetFieldTag(dbTags, sortBy)
+	// The order would tell the credentials that the answers hide.
+	if envTag := dbclient.GetFieldTag(dbTags, "Env"); sortByTag == envTag {
+		sortByTag = ""
+	}
 	if sortByTag != "" {
 		orderBy = append(orderBy, fmt.Sprintf("%s %s %s", sortByTag, order, nullOrder))
 	}

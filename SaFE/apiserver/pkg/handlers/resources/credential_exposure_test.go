@@ -386,3 +386,29 @@ func TestAddonSuite_HelmErrorsAreForSystemAdministrators(t *testing.T) {
 		require.Contains(t, string(raw), "db: not ready after 5m", user)
 	}
 }
+
+// The lists give no way to find out the credentials that their answers hide: not by the order of the environments, and not
+// by a filter for the value of a credential. Other values, and the names, stay filters.
+func TestListsDoNotTellHiddenEnvValues(t *testing.T) {
+	for _, tags := range []map[string]string{dbclient.GetWorkloadFieldTags(), dbclient.GetOpsJobFieldTags()} {
+		env := dbclient.GetFieldTag(tags, "Env")
+		require.NotEmpty(t, env)
+		for _, by := range []string{"env", " Env ", env} {
+			order := buildOrderBy(by, dbclient.ASC, tags)
+			require.Len(t, order, 1, by)
+			require.Contains(t, order[0], dbclient.GetFieldTag(tags, "CreationTime"))
+		}
+	}
+	for query, refused := range map[string]bool{
+		"envKey=HF_TOKEN&envValue=guess":                          true,
+		"envKey=%20HF_TOKEN%20&envValue=guess":                    true,
+		"envKey=DATABASE_URL&envValue=postgres%3A%2F%2Fu%3Ap%40h": true,
+		"envKey=HF_TOKEN":                                         false,
+		"envKey=MODE&envValue=train":                              false,
+	} {
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		c.Request = httptest.NewRequest(http.MethodGet, "/api/v1/workloads?"+query, nil)
+		_, err := parseListWorkloadQuery(c)
+		require.Equal(t, refused, err != nil, "%s: %v", query, err)
+	}
+}

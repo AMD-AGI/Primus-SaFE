@@ -25,25 +25,24 @@ func TestWebShellWithKeyDirectories(t *testing.T) {
 		dirs        []extauth.KeyDirectory
 		storage     string
 		hostpath    []string
-		resumed     bool
+		podUid      string
 		wantReached bool
 	}{
-		{"within the directories", dirs, "false", []string{"/shared/agent"}, false, true},
-		{"a pod of an earlier run", dirs, "false", []string{"/shared/agent"}, true, false},
-		{"workspace storage", dirs, "true", nil, false, false},
-		{"another directory", dirs, "false", []string{"/shared/other"}, false, false},
-		{"a key without directories", nil, "true", []string{"/shared/other"}, true, true},
+		{"within the directories", dirs, "false", []string{"/shared/agent"}, "uid-1", true},
+		{"a pod without the UID", dirs, "false", []string{"/shared/agent"}, "", false},
+		{"a pod of an earlier run", dirs, "false", []string{"/shared/agent"}, "uid-0", false},
+		{"workspace storage", dirs, "true", nil, "uid-1", false},
+		{"another directory", dirs, "false", []string{"/shared/other"}, "uid-1", false},
+		{"a key without directories", nil, "true", []string{"/shared/other"}, "uid-0", true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			f := newAuthFixture(t)
+			f.podUid = tt.podUid
 			w := &v1.Workload{}
 			require.NoError(t, f.h.Get(t.Context(), clientKey("wl-1"), w))
 			v1.SetAnnotation(w, v1.UseWorkspaceStorageAnnotation, tt.storage)
 			v1.SetAnnotation(w, v1.WorkloadDirectoryKeyAnnotation, v1.TrueStr)
 			w.Spec.Hostpath = tt.hostpath
-			if tt.resumed {
-				w.UID = "the-run-after"
-			}
 			require.NoError(t, f.h.Update(t.Context(), w))
 			f.requestContext = func(ctx context.Context) context.Context { return extauth.WithKeyDirectories(ctx, tt.dirs) }
 			reached, _ := authPaths[0].run(t, f, authCase{user: "owner", identity: "builtin"}, "external")
