@@ -31,7 +31,7 @@
           v-model="searchParams.onlyOpen"
           label="Only Open"
           size="large"
-          @change="filterByOpen"
+          @change="onSearch({ resetPage: true })"
         />
         <el-button
           :icon="Search"
@@ -40,17 +40,7 @@
           @click="onSearch({ resetPage: true })"
         ></el-button>
         <el-tooltip content="Reset filters" placement="top">
-          <el-button
-            :icon="ResetIcon"
-            size="default"
-            @click="
-            () => {
-              Object.assign(searchParams, initialSearchParams)
-              pagination.page = 1
-              fetchData()
-            }
-            "
-          ></el-button>
+          <el-button :icon="ResetIcon" size="default" @click="resetFilters" />
         </el-tooltip>
         <el-tooltip content="Refresh" placement="top">
           <el-button
@@ -156,18 +146,16 @@
 <script lang="ts" setup>
 import { ref, reactive, onMounted, h, watch } from 'vue'
 import { useClusterStore } from '@/stores/cluster'
-import { useUserStore } from '@/stores/user'
 import { Search, Refresh, Delete, Close, Warning } from '@element-plus/icons-vue'
 import ResetIcon from '@/components/icons/ResetIcon.vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { getFaultsList, type FaultsData, deleteFault, stopFault } from '@/services'
 import { formatTimeStr } from '@/utils'
-import type { TableInstance } from 'element-plus'
+import type { TableInstance, TableProps } from 'element-plus'
 
 const tableRef = ref<TableInstance>()
 
 const clusterStore = useClusterStore()
-const userStore = useUserStore()
 
 const initialSearchParams = {
   nodeId: '',
@@ -189,7 +177,7 @@ const pagination = reactive({
 })
 
 const nodeSpans = ref<number[]>([])
-function computeSpans(data: any[], key: string) {
+function computeSpans(data: FaultsData[], key: keyof FaultsData) {
   const spans: number[] = new Array(data.length).fill(1)
   let i = 0
   while (i < data.length) {
@@ -210,11 +198,13 @@ watch(
   },
   { deep: true },
 )
-const objectSpanMethod = ({ rowIndex, column }: { rowIndex: number; column: any }) => {
+const objectSpanMethod: TableProps<FaultsData>['spanMethod'] = ({ rowIndex, column }) => {
   if (column?.property !== 'nodeId') return { rowspan: 1, colspan: 1 }
   return { rowspan: nodeSpans.value[rowIndex] ?? 1, colspan: 1 }
 }
-const fetchData = async (params?: any) => {
+
+const onSearch = async ({ resetPage }: { resetPage: boolean }) => {
+  if (resetPage) pagination.page = 1
   try {
     loading.value = true
     if (!clusterStore.currentClusterId) return
@@ -224,7 +214,7 @@ const fetchData = async (params?: any) => {
       limit: pagination.pageSize,
       sortBy: sortState.sortBy,
       order: sortState.order,
-      ...params,
+      ...searchParams,
     })
     tableData.value = res?.items || []
     pagination.total = res?.totalCount || 0
@@ -235,6 +225,11 @@ const fetchData = async (params?: any) => {
   }
 }
 
+const resetFilters = () => {
+  Object.assign(searchParams, initialSearchParams)
+  onSearch({ resetPage: true })
+}
+
 const handlePageChange = (newPage: number) => {
   pagination.page = newPage
   onSearch({ resetPage: false })
@@ -242,15 +237,10 @@ const handlePageChange = (newPage: number) => {
 
 const handlePageSizeChange = (newSize: number) => {
   pagination.pageSize = newSize
-  pagination.page = 1
-  onSearch({ resetPage: false })
+  onSearch({ resetPage: true })
 }
 
-const onSortChange = (e: {
-  column: any
-  prop: string
-  order: 'ascending' | 'descending' | null
-}) => {
+const onSortChange = (e: { prop: string; order: 'ascending' | 'descending' | null }) => {
   if (e.prop !== 'nodeId' || !e.order) {
     // Force reset to nodeId descending (keep UI and state in sync)
     sortState.sortBy = 'node'
@@ -261,16 +251,6 @@ const onSortChange = (e: {
     sortState.order = e.order === 'ascending' ? 'asc' : 'desc'
   }
 
-  onSearch({ resetPage: true })
-}
-
-const onSearch = (options?: { resetPage?: boolean }) => {
-  const reset = options?.resetPage ?? true
-  if (reset) pagination.page = 1
-  return fetchData(searchParams)
-}
-const filterByOpen = (val: boolean) => {
-  searchParams.onlyOpen = val
   onSearch({ resetPage: true })
 }
 

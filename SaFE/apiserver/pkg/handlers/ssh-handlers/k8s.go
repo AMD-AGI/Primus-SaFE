@@ -286,13 +286,14 @@ func (h *SshHandler) handleDirectIp(ctx context.Context, sshConn *ssh.ServerConn
 	}
 }
 
-// forward establishes port forwarding between SSH and Kubernetes pod.
+// forward connects the SSH channel to the destination port of the Pod, through a listener on the loopback address with
+// a port of the system's choice. The originator of forwardData only describes the client's end.
 func (h *SshHandler) forward(ctx context.Context, dialer httpstream.Dialer,
 	forwardData forwardChannelData, newChan ssh.NewChannel) error {
-	ports := []string{fmt.Sprintf("%d:%d", forwardData.OriginPort, forwardData.DestPort)}
+	ports := []string{fmt.Sprintf("0:%d", forwardData.DestPort)}
 	stopChan := make(chan struct{}, 1)
 	readyChan := make(chan struct{})
-	forwarder, err := portforward.New(dialer, ports, stopChan, readyChan, nil, nil)
+	forwarder, err := portforward.NewOnAddresses(dialer, []string{loopbackAddress}, ports, stopChan, readyChan, nil, nil)
 	if err != nil {
 		return fmt.Errorf("failed to create port forward: %v", err)
 	}
@@ -305,8 +306,14 @@ func (h *SshHandler) forward(ctx context.Context, dialer httpstream.Dialer,
 
 	select {
 	case <-readyChan:
+		forwarded, err := forwarder.GetPorts()
+		if err != nil || len(forwarded) == 0 {
+			close(stopChan)
+			return fmt.Errorf("failed to get the forwarded port: %v", err)
+		}
 		go func() {
-			dest := net.JoinHostPort(forwardData.OriginAddr, strconv.FormatInt(int64(forwardData.OriginPort), 10))
+			defer close(stopChan)
+			dest := net.JoinHostPort(loopbackAddress, strconv.Itoa(int(forwarded[0].Local)))
 			var dialer net.Dialer
 			destConn, err := dialer.DialContext(ctx, "tcp", dest)
 			if err != nil {
@@ -335,12 +342,10 @@ func (h *SshHandler) forward(ctx context.Context, dialer httpstream.Dialer,
 				_, _ = io.Copy(touchingWriter{w: destConn, idle: idle}, touchingReader{r: ch, idle: idle})
 				doneCancel()
 			}()
-			select {
-			case <-doneCtx.Done():
-				close(stopChan)
-			}
+			<-doneCtx.Done()
 		}()
 	case <-time.After(15 * time.Second):
+		close(stopChan)
 		return fmt.Errorf("ssh port forward timeout")
 	}
 	return nil
@@ -451,6 +456,9 @@ func sendError(w io.Writer, msg string) {
 	klog.Error(msg)
 	_, _ = w.Write([]byte(msg + "\n"))
 }
+
+// loopbackAddress is where forward listens for the connection it makes to a Pod.
+const loopbackAddress = "127.0.0.1"
 
 // forwardChannelData holds data for port forwarding.
 type forwardChannelData struct {
