@@ -22,6 +22,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
+	"github.com/AMD-AIG-AIMA/SAFE/apiserver/pkg/extauth"
 	"github.com/AMD-AIG-AIMA/SAFE/apiserver/pkg/handlers/authority"
 	"github.com/AMD-AIG-AIMA/SAFE/apiserver/pkg/handlers/resources/view"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/common"
@@ -271,4 +272,29 @@ func TestIsolatedUserSeesNodesWithoutTheWorkloadsOfOthers(t *testing.T) {
 		avail[user] = one.AvailResources
 	}
 	require.Equal(t, avail[ptMember], avail[isolatedUser])
+}
+
+// The workload of a user whom the identity of the request isolates is marked before the record has the role, by the create
+// route and by the check of the handlers that create workloads themselves.
+func TestWorkloadOfAUserIsolatedByTheRequest(t *testing.T) {
+	f := newIsolatedFixture(t)
+	body, err := json.Marshal(map[string]any{"displayName": "pt", "workspaceId": ptWorkspace, "images": []string{"img"},
+		"entryPoints": []string{"sleep"}, "groupVersionKind": map[string]string{"version": "v1", "kind": common.PytorchJobKind},
+		"resources": []map[string]any{{"replica": 1, "cpu": "1", "memory": "1Gi"}}})
+	require.NoError(t, err)
+	for _, isolated := range []bool{true, false} {
+		c := f.ginContext(t, ptMember, http.MethodPost, string(body))
+		if isolated {
+			c.Request = c.Request.WithContext(extauth.WithOverlay(c.Request.Context(),
+				&extauth.Overlay{UserId: ptMember, Roles: []v1.UserRole{v1.IsolatedUserRole}}))
+		}
+		res, err := f.h.createWorkload(c)
+		require.NoError(t, err)
+		w := &v1.Workload{}
+		require.NoError(t, f.cli.Get(t.Context(), client.ObjectKey{Name: res.(*view.CreateWorkloadResponse).WorkloadId}, w))
+		require.Equal(t, isolated, v1.IsNodeVolumesOff(w))
+		own := &v1.Workload{Spec: v1.WorkloadSpec{Workspace: ptWorkspace}}
+		require.NoError(t, f.h.accessController.AuthorizeWorkloadCreate(c.Request.Context(), ptMember, own))
+		require.Equal(t, isolated, v1.IsNodeVolumesOff(own))
+	}
 }

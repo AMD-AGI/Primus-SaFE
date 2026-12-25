@@ -6,12 +6,14 @@
 package authority
 
 import (
+	"context"
 	"slices"
 	"strings"
 
 	"github.com/gin-gonic/gin"
 
 	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
+	"github.com/AMD-AIG-AIMA/SAFE/apiserver/pkg/extauth"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/common"
 	commonerrors "github.com/AMD-AIG-AIMA/SAFE/common/pkg/errors"
 	commonuser "github.com/AMD-AIG-AIMA/SAFE/common/pkg/user"
@@ -53,6 +55,14 @@ func (a *AccessController) OwnWorkloadsOnly(c *gin.Context) (string, error) {
 		return "", nil
 	}
 	return user.Name, nil
+}
+
+// IsolateWorkload marks a workload that an isolated user is about to create (v1.WorkloadNodeVolumesOffAnnotation). The
+// admission webhook does it by the stored roles, and does not see a role that only the identity of the request gives yet.
+func IsolateWorkload(ctx context.Context, user *v1.User, workload *v1.Workload) {
+	if commonuser.ReplacesBaseRoles(extauth.ApplyOverlay(ctx, user).Spec.Roles) {
+		v1.SetAnnotation(workload, v1.WorkloadNodeVolumesOffAnnotation, v1.TrueStr)
+	}
 }
 
 // RequireOthersWorkloads refuses a user who may read the user's own workloads only, for a route that answers about the

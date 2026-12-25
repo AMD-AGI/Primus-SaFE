@@ -132,6 +132,9 @@ func (m *WorkloadMutator) mutateOnCreation(ctx context.Context, workload *v1.Wor
 	workspace, _ := getWorkspace(ctx, m.Client, workload.Spec.Workspace)
 	m.mutateGvk(workload)
 	m.mutateMeta(ctx, workload, workspace)
+	if err := m.mutateNodeVolumes(ctx, workload); err != nil {
+		return err
+	}
 	if err := m.mutateCICDChildDockerInPod(ctx, workload); err != nil {
 		return err
 	}
@@ -287,7 +290,6 @@ func (m *WorkloadMutator) mutateMeta(ctx context.Context, workload *v1.Workload,
 		v1.SetAnnotation(workload, v1.UserNameAnnotation, v1.GetUserId(workload))
 	}
 	m.mutateUserAccount(ctx, workload)
-	m.mutateNodeVolumes(ctx, workload)
 	m.mutateEphemeralRunnerWorkspaceStorage(ctx, workload)
 	if !v1.HasAnnotation(workload, v1.UseWorkspaceStorageAnnotation) {
 		v1.SetAnnotation(workload, v1.UseWorkspaceStorageAnnotation, v1.TrueStr)
@@ -325,20 +327,20 @@ func (m *WorkloadMutator) mutateEphemeralRunnerWorkspaceStorage(ctx context.Cont
 }
 
 // mutateNodeVolumes keeps the node paths of the template, /var/log among them, out of the workloads of an isolated
-// user: they hold the logs of the other workloads on the node. A user that cannot be read counts as isolated.
-func (m *WorkloadMutator) mutateNodeVolumes(ctx context.Context, workload *v1.Workload) {
+// user: they hold the logs of the other workloads on the node.
+func (m *WorkloadMutator) mutateNodeVolumes(ctx context.Context, workload *v1.Workload) error {
 	userId := v1.GetUserId(workload)
 	if userId == "" {
-		return
+		return nil
 	}
 	user := &v1.User{}
-	err := client.IgnoreNotFound(m.Get(ctx, types.NamespacedName{Name: userId}, user))
-	if err != nil {
-		klog.ErrorS(err, "failed to read the user of the workload", "workload", workload.Name, "user", userId)
+	if err := client.IgnoreNotFound(m.Get(ctx, types.NamespacedName{Name: userId}, user)); err != nil {
+		return fmt.Errorf("failed to read the user %s of the workload: %w", userId, err)
 	}
-	if err != nil || commonuser.ReplacesBaseRoles(user.Spec.Roles) {
+	if commonuser.ReplacesBaseRoles(user.Spec.Roles) {
 		v1.SetAnnotation(workload, v1.WorkloadNodeVolumesOffAnnotation, v1.TrueStr)
 	}
+	return nil
 }
 
 // mutateUserAccount stamps the submitter account from the User CR preferred name.
@@ -1506,7 +1508,7 @@ func (v *WorkloadValidator) Handle(ctx context.Context, req admission.Request) a
 
 // validateOnCreation validates workload spec, resources, scope and cron jobs on creation.
 func (v *WorkloadValidator) validateOnCreation(ctx context.Context, workload *v1.Workload) error {
-	if err := refusePodReader(workload); err != nil {
+	if err := v.validateIsolation(ctx, workload); err != nil {
 		return err
 	}
 	if err := v.validateCommon(ctx, workload, nil); err != nil {
@@ -1533,14 +1535,25 @@ func (v *WorkloadValidator) validateOnCreation(ctx context.Context, workload *v1
 	return nil
 }
 
-// refusePodReader refuses the workload of an isolated user, which has the node volumes off, whose kind lets its Pods read
-// the Pods of the workspace.
-func refusePodReader(workload *v1.Workload) error {
-	if !v1.IsNodeVolumesOff(workload) || !commonworkload.HasPodReaderTemplate(workload) {
+// validateIsolation refuses a workload of an isolated user, which has the node volumes off, that reaches the containers of
+// others: of a kind whose Pods read the Pods of the workspace, or with privileged containers.
+func (v *WorkloadValidator) validateIsolation(ctx context.Context, workload *v1.Workload) error {
+	if !v1.IsNodeVolumesOff(workload) {
 		return nil
 	}
-	return commonerrors.NewForbidden(fmt.Sprintf("a %s workload reads the Pods of other users: an isolated user cannot have one",
-		workload.SpecKind()))
+	refused := commonworkload.HasPodReaderTemplate(workload) || commonworkload.RunsPrivileged(workload)
+	if !refused && commonworkload.DockerInPodNeedsGrant(workload, nil) {
+		workspace, err := getWorkspace(ctx, v.Client, workload.Spec.Workspace)
+		if err != nil {
+			return err
+		}
+		refused = commonworkload.DockerInPodNeedsGrant(workload, workspace)
+	}
+	if refused {
+		return commonerrors.NewForbidden(fmt.Sprintf("an isolated user cannot have this %s workload: it reaches the containers of other users",
+			workload.SpecKind()))
+	}
+	return nil
 }
 
 // validateWorkloadNodes rejects a workload whose pods, packed onto nodes of its node flavor,

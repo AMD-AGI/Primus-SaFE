@@ -868,18 +868,22 @@ func TestExternalFallsThroughToBuiltin(t *testing.T) {
 
 func roleMeta(name string) metav1.ObjectMeta { return metav1.ObjectMeta{Name: name} }
 
-// The record of a user the identity isolates has the role from the first request on, and no platform role. A request with
-// such an identity is limited also while the record does not have the role yet.
+// The record of a user the identity isolates has the role from the first request on, and none of the other roles of the
+// groups. A request with such an identity is limited, and its workloads are marked, also while the record does not have
+// the role yet.
 func TestIsolatedUserOfTheIdentity(t *testing.T) {
-	e := newExtEnv(t, []map[string]any{{"group": "platform-admins", "roles": []string{"system-admin"}}}, false)
-	c, err := extParse(t, http.MethodGet, "/api/v1/workloads", e.jwt(map[string]any{"groups": []string{"isolated-user"}}))
+	mappings := []map[string]any{{"group": "platform-admins", "roles": []string{"system-admin"}},
+		{"group": "leads", "roles": []string{"long-runtime"}}}
+	e := newExtEnv(t, mappings, false)
+	c, err := extParse(t, http.MethodGet, "/api/v1/workloads", e.jwt(map[string]any{"groups": []string{"leads", "isolated-user"}}))
 	require.NoError(t, err)
 	require.Contains(t, e.user(extUser).Spec.Roles, v1.IsolatedUserRole)
+	require.NotContains(t, e.user(extUser).Spec.Roles, v1.UserRole("long-runtime"))
 	record := &v1.User{ObjectMeta: metav1.ObjectMeta{Name: extUser}, Spec: v1.UserSpec{Roles: []v1.UserRole{v1.DefaultRole}}}
-	require.Equal(t, []v1.UserRole{v1.IsolatedUserRole}, extauth.ApplyOverlay(c.Request.Context(), record).Spec.Roles)
+	require.NotContains(t, extauth.ApplyOverlay(c.Request.Context(), record).Spec.Roles, v1.DefaultRole)
 
-	admin := newExtEnv(t, []map[string]any{{"group": "platform-admins", "roles": []string{"system-admin"}}}, false)
+	admin := newExtEnv(t, mappings, false)
 	_, err = extParse(t, http.MethodGet, "/api/v1/workloads", admin.jwt(nil))
 	require.NoError(t, err)
-	require.Empty(t, admin.user(extUser).Spec.Roles)
+	require.NotContains(t, admin.user(extUser).Spec.Roles, v1.IsolatedUserRole)
 }

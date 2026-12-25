@@ -23,7 +23,8 @@ func TestProjectedGroupMappingsFollowTheMode(t *testing.T) {
 
 	got, err := projectedGroupMappings()
 	require.NoError(t, err)
-	require.Len(t, got, 1)
+	require.Len(t, got, 2, "the configured one and that of the isolated users")
+	require.Equal(t, "admins", got[0].Group)
 
 	viper.Set("auth.mode", "builtin")
 	got, err = projectedGroupMappings()
