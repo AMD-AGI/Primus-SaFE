@@ -64,6 +64,15 @@ func CheckKeyDirectories(ctx context.Context, workload *v1.Workload) error {
 	return checkKeyMounts(dirs, workload)
 }
 
+// CloseToKeyDirectories takes the mark of a directory key off a workload that a credential without directories gives a
+// secret value: CheckKeyDirectories then refuses it to such keys, which could read the value in it. A key limited to
+// directories leaves the mark.
+func CloseToKeyDirectories(ctx context.Context, workload *v1.Workload) {
+	if len(extauth.KeyDirectories(ctx)) == 0 {
+		v1.RemoveAnnotation(workload, v1.WorkloadDirectoryKeyAnnotation)
+	}
+}
+
 // refuseKeyDirectories is the refusal of a workload for an API key limited to directories.
 func refuseKeyDirectories(reason string) error {
 	return commonerrors.NewForbidden("the API key is limited to directories: " + reason)

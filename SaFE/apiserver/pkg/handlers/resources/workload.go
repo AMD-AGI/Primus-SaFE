@@ -729,8 +729,12 @@ func (h *Handler) patchWorkload(c *gin.Context) (interface{}, error) {
 	authorized := adminWorkload.UID
 	if err = backoff.ConflictRetry(func() error {
 		var innerError error
+		storedEnv := adminWorkload.Spec.Env
 		if innerError = applyWorkloadPatch(adminWorkload, req); innerError != nil {
 			return innerError
+		}
+		if addsCredentialEnv(adminWorkload.Spec.Env, storedEnv) {
+			authority.CloseToKeyDirectories(ctx, adminWorkload)
 		}
 		timeoutChange.apply(adminWorkload)
 		if innerError = h.updateWorkload(ctx, adminWorkload, requestUser, req); innerError == nil {
@@ -1261,6 +1265,7 @@ func (h *Handler) getWorkloadForAuth(ctx context.Context, workloadId string) (*v
 	}
 	adminWorkload := generateWorkloadForAuth(workloadId, dbutils.ParseNullString(dbWorkload.UserId), dbWorkload.Workspace, dbWorkload.Cluster)
 	json.Unmarshal([]byte(dbWorkload.GVK), &adminWorkload.Spec.GroupVersionKind)
+	adminWorkload.UID = apitypes.UID(dbutils.ParseNullString(dbWorkload.WorkloadUId))
 	adminWorkload.CreationTimestamp = metav1.NewTime(dbutils.ParseNullTime(dbWorkload.CreationTime))
 	endTime := dbutils.ParseNullTime(dbWorkload.EndTime)
 	if !endTime.IsZero() {
@@ -2355,6 +2360,16 @@ func refuseEvaluationKeySecretElsewhere(workload *v1.Workload, secret *corev1.Se
 // with a password in it.
 func isCredentialEnv(name, value string) bool {
 	return middleware.IsCredentialName(name) || middleware.HasURLPassword(value)
+}
+
+// addsCredentialEnv reports whether env holds a credential that stored does not.
+func addsCredentialEnv(env, stored map[string]string) bool {
+	for k, v := range env {
+		if old, ok := stored[k]; (!ok || old != v) && isCredentialEnv(k, v) {
+			return true
+		}
+	}
+	return false
 }
 
 // redactEnvValues keeps every env key and every value that is plain configuration

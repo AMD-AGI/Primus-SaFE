@@ -2813,6 +2813,10 @@ func (v *WorkloadValidator) validateImmutableFields(newWorkload, oldWorkload *v1
 	}
 	for _, key := range []string{v1.WorkloadHostPathReadOnlyAnnotation, v1.WorkloadNodeVolumesOffAnnotation,
 		v1.WorkloadDirectoryKeyAnnotation} {
+		// The mark of a directory key opens the workload to such keys: it can be taken off, and not put on.
+		if key == v1.WorkloadDirectoryKeyAnnotation && !v1.HasAnnotation(newWorkload, key) {
+			continue
+		}
 		if v1.HasAnnotation(newWorkload, key) != v1.HasAnnotation(oldWorkload, key) ||
 			v1.GetAnnotation(newWorkload, key) != v1.GetAnnotation(oldWorkload, key) {
 			return field.Forbidden(field.NewPath("annotations").Key(key), "immutable")

@@ -1232,8 +1232,13 @@ func TestWorkloadValidateImmutableFields(t *testing.T) {
 		marked := validWorkload()
 		v1.SetAnnotation(marked, key, value)
 		assert.NilError(t, v.validateImmutableFields(marked.DeepCopy(), marked))
-		assert.ErrorContains(t, v.validateImmutableFields(validWorkload(), marked), key)
 		assert.ErrorContains(t, v.validateImmutableFields(marked, validWorkload()), key)
+		// The mark of a directory key only opens the workload to such keys, so it can be taken off.
+		if err := v.validateImmutableFields(validWorkload(), marked); key == v1.WorkloadDirectoryKeyAnnotation {
+			assert.NilError(t, err)
+		} else {
+			assert.ErrorContains(t, err, key)
+		}
 	}
 }
 

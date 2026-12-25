@@ -19,7 +19,9 @@ import (
 
 	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
 	"github.com/AMD-AIG-AIMA/SAFE/apiserver/pkg/extauth"
+	"github.com/AMD-AIG-AIMA/SAFE/apiserver/pkg/handlers/authority/authtest"
 	"github.com/AMD-AIG-AIMA/SAFE/apiserver/pkg/identity"
+	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/common"
 	commonconfig "github.com/AMD-AIG-AIMA/SAFE/common/pkg/config"
 )
 
@@ -148,6 +150,52 @@ func TestUnknownGroupsGiveNoAccess(t *testing.T) {
 			require.ElementsMatch(t, tt.want, extauth.ApplyOverlay(ctx, once).Spec.Roles, "applied twice")
 		})
 	}
+}
+
+// Unknown groups leave a user what both the user's own roles and the isolated user role grant: all of the latter to a user
+// with the default role, and no workloads to one whose base role reads nodes only.
+func TestUnknownGroupsGrantNoMoreThanTheOwnRoles(t *testing.T) {
+	user := func(name string, roles ...v1.UserRole) *v1.User {
+		return &v1.User{ObjectMeta: metav1.ObjectMeta{Name: name}, Spec: v1.UserSpec{Roles: roles,
+			Resources: map[string][]string{common.UserWorkspaces: {"ws"}}}}
+	}
+	nodes := &v1.Role{ObjectMeta: metav1.ObjectMeta{Name: "node-reader"}, Rules: []v1.PolicyRule{{Resources: []string{"node"},
+		GrantedUsers: []string{GrantedWorkspaceUser}, Verbs: []v1.RoleVerb{v1.GetVerb}}}}
+	scheme := runtime.NewScheme()
+	require.NoError(t, v1.AddToScheme(scheme))
+	access := &AccessController{Client: fake.NewClientBuilder().WithScheme(scheme).WithObjects(authtest.ChartRoles(t)...).
+		WithObjects(nodes, user("member", v1.DefaultRole), user("reader", "node-reader"), user("isolated", v1.IsolatedUserRole)).Build()}
+	externalState.Store(&externalAuth{mappings: []commonconfig.AuthGroupMapping{{Group: "agents", Roles: []string{string(v1.IsolatedUserRole)}}}})
+	t.Cleanup(func() { externalState.Store(nil); viper.Set("users.base_roles", nil) })
+	allowed := func(ctx context.Context, id, owner, kind string, verb v1.RoleVerb) bool {
+		in := AccessInput{Context: ctx, UserId: id, ResourceKind: kind, ResourceOwner: owner, Verb: verb, Workspaces: []string{"ws"}}
+		ok, err := access.Allowed(in)
+		require.NoError(t, err)
+		require.Equal(t, ok, access.Authorize(in) == nil)
+		return ok
+	}
+
+	for _, kind := range []string{v1.WorkloadKind, "workload/low-priority", "workload/med-priority", "workload/high-priority",
+		WorkloadPrivilegedKind, WorkloadCICDPrivilegedKind, v1.WorkspaceKind, v1.NodeKind, v1.ClusterKind, v1.NodeFlavorKind,
+		v1.UserKind, "secret", v1.OpsJobKind, DownloadKind, DumpLogKind, PreflightKind, v1.ModelKind, "publickey", "apikeys"} {
+		for _, verb := range []v1.RoleVerb{v1.GetVerb, v1.ListVerb, v1.CreateVerb, v1.UpdateVerb, v1.DeleteVerb, v1.ResumeVerb} {
+			for _, own := range []bool{true, false} {
+				owner := map[string]string{"member": "somebody", "isolated": "somebody"}
+				if own {
+					owner = map[string]string{"member": "member", "isolated": "isolated"}
+				}
+				require.Equal(t, allowed(t.Context(), "isolated", owner["isolated"], kind, verb),
+					allowed(WithoutIdentity(t.Context(), "member"), "member", owner["member"], kind, verb), "%s %s, own: %t", verb, kind, own)
+			}
+		}
+	}
+
+	viper.Set("users.base_roles", []string{"node-reader"})
+	ctx := WithoutIdentity(t.Context(), "reader")
+	require.True(t, allowed(t.Context(), "reader", "", v1.NodeKind, v1.GetVerb))
+	require.True(t, allowed(ctx, "reader", "", v1.NodeKind, v1.GetVerb))
+	require.False(t, allowed(ctx, "reader", "reader", v1.WorkloadKind, v1.CreateVerb))
+	require.False(t, allowed(ctx, "reader", "reader", v1.WorkloadKind, v1.UpdateVerb))
 }
 
 // A group that isolates, known or not, takes access away and gives none to a user of a built-in credential. What such a

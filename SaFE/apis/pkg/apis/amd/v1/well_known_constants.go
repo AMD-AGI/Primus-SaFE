@@ -445,7 +445,8 @@ const (
 	// directories, the admission webhook for the workloads of an isolated user. It cannot be changed afterwards.
 	WorkloadNodeVolumesOffAnnotation = WorkloadPrefix + "node.volumes.off"
 	// WorkloadDirectoryKeyAnnotation set to "true" marks a workload created with an API key limited to directories.
-	// The apiserver sets it on create. It cannot be changed afterwards.
+	// The apiserver sets it on create, and takes it off when another credential puts a secret value into the
+	// workload's environment. It cannot be set afterwards.
 	WorkloadDirectoryKeyAnnotation = WorkloadPrefix + "directory.key"
 	// WorkloadEgressControlAnnotation set to "true" on a Sandbox gives its Pod the egress sidecar.
 	// It is set on create and cannot be changed afterwards.

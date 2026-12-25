@@ -43,19 +43,21 @@ func TestWorkloadScopeFollowsTheRules(t *testing.T) {
 		managed []string
 		limited bool
 	}{
-		"isolated":          {[]v1.UserRole{v1.IsolatedUserRole}, nil, true},
-		"isolated-manager":  {[]v1.UserRole{v1.IsolatedUserRole}, []string{"managed"}, true},
-		"self-read-manager": {[]v1.UserRole{v1.SelfReadRole}, []string{"managed"}, false},
-		"default":           {[]v1.UserRole{v1.DefaultRole}, nil, false},
-		"admin":             {[]v1.UserRole{v1.SystemAdminRole}, nil, false},
-		"readonly":          {[]v1.UserRole{v1.SystemAdminReadonlyRole}, nil, false},
-		"custom-own":        {[]v1.UserRole{"own"}, nil, true},
-		"custom-creator":    {[]v1.UserRole{"own", "creator"}, nil, true},
-		"custom-reader":     {[]v1.UserRole{"own", "reader"}, nil, false},
-		"custom-everybody":  {[]v1.UserRole{"everybody"}, nil, false},
-		// The no-access gate refuses a user no role gives anything (HoldsNoAccess).
-		"a-role-that-is-absent": {[]v1.UserRole{"absent"}, nil, false},
-		"custom-node-reader":    {[]v1.UserRole{v1.SelfReadRole, "nodes"}, nil, false},
+		"isolated":           {[]v1.UserRole{v1.IsolatedUserRole}, nil, true},
+		"isolated-manager":   {[]v1.UserRole{v1.IsolatedUserRole}, []string{"managed"}, true},
+		"self-read-manager":  {[]v1.UserRole{v1.SelfReadRole}, []string{"managed"}, false},
+		"default":            {[]v1.UserRole{v1.DefaultRole}, nil, false},
+		"admin":              {[]v1.UserRole{v1.SystemAdminRole}, nil, false},
+		"readonly":           {[]v1.UserRole{v1.SystemAdminReadonlyRole}, nil, false},
+		"custom-own":         {[]v1.UserRole{"own"}, nil, true},
+		"custom-creator":     {[]v1.UserRole{"own", "creator"}, nil, true},
+		"custom-reader":      {[]v1.UserRole{"own", "reader"}, nil, false},
+		"custom-everybody":   {[]v1.UserRole{"everybody"}, nil, false},
+		"custom-node-reader": {[]v1.UserRole{v1.SelfReadRole, "nodes"}, nil, false},
+		// A role that cannot be read may be the one that limits the user.
+		"absent":             {[]v1.UserRole{"absent"}, nil, true},
+		"absent-node-reader": {[]v1.UserRole{v1.SelfReadRole, "nodes", "absent"}, nil, true},
+		"absent-default":     {[]v1.UserRole{v1.DefaultRole, "absent"}, nil, false},
 	}
 	for name, tt := range cases {
 		builder = builder.WithObjects(&v1.User{ObjectMeta: metav1.ObjectMeta{Name: name}, Spec: v1.UserSpec{Roles: tt.roles,

@@ -751,7 +751,7 @@ func (h *Handler) downloadWorkloadLog(c *gin.Context) (*view.DownloadWorkloadLog
 // tells the run of the workload from every other, so that no two share a job, whatever their ids: one created again, or
 // by another user under the id of a deleted one, has its own.
 func dumpLogJobId(workload *v1.Workload) string {
-	run := fmt.Sprintf("%s/%s/%d", workload.Spec.Workspace, workload.Name, workload.CreationTimestamp.Unix())
+	run := fmt.Sprintf("%s/%s/%s/%d", workload.Spec.Workspace, workload.Name, workload.UID, workload.CreationTimestamp.Unix())
 	hash := fmt.Sprintf("-%x", sha256.Sum256([]byte(run)))[:17]
 	jobId := "down-" + workload.Name
 	if room := commonutils.MaxNameLength - len(hash); len(jobId) > room {

@@ -81,7 +81,8 @@ workspaces of the user, and no others.
 Two more roles apply **per workspace** and are never listed in a user's `roles`:
 **workspace-admin**, which a user holds in the workspaces they manage, and **important-user**,
 which a workspace manager or a `system-admin` switches on for a member in the **Members** tab of the
-workspace detail. An important user gets high-priority and privileged workloads in that workspace.
+workspace detail. An important user gets high-priority and privileged workloads in that workspace;
+one who is isolated gets the high priority only.
 
 ### A new user that holds no access yet
 

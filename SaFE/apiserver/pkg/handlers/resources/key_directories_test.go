@@ -182,6 +182,44 @@ func TestPatchWorkloadWithKeyDirectories(t *testing.T) {
 	}
 }
 
+// A workload that another credential gives a credential in its environment is closed to a key with directories, which could
+// read it there. What such a key puts in itself, and other changes, leave the workload open to it.
+func TestPatchedCredentialClosesAWorkloadToAKeyWithDirectories(t *testing.T) {
+	f := newHostPathFixture(t)
+	res, err := f.h.createWorkload(keyRequest(t, testKeyDirectories, http.MethodPost,
+		dirWorkload(map[string]any{"env": map[string]string{"KEY_TOKEN": "k"}})))
+	require.NoError(t, err)
+	name := f.stored(t, res).Name
+	patch := func(dirs []extauth.KeyDirectory, fields map[string]any) error {
+		c := keyRequest(t, dirs, http.MethodPatch, fields)
+		c.Set(common.Name, name)
+		_, err := f.h.patchWorkload(c)
+		return err
+	}
+	env := func(kv ...string) map[string]any {
+		m := map[string]string{}
+		for i := 0; i < len(kv); i += 2 {
+			m[kv[i]] = kv[i+1]
+		}
+		return map[string]any{"env": m}
+	}
+	for _, step := range []struct {
+		dirs   []extauth.KeyDirectory
+		fields map[string]any
+	}{
+		{testKeyDirectories, env("KEY_TOKEN", "k2", "A", "b")},
+		{nil, env("KEY_TOKEN", "k2", "A", "c")},
+		{nil, map[string]any{"description": "d"}},
+	} {
+		require.NoError(t, patch(step.dirs, step.fields))
+		require.NoError(t, patch(testKeyDirectories, map[string]any{"description": "of the key"}), "%v", step.fields)
+	}
+	require.NoError(t, patch(nil, env("KEY_TOKEN", "k2", "OWNER_TOKEN", "o")))
+	err = patch(testKeyDirectories, map[string]any{"entryPoints": []string{"env"}})
+	require.True(t, commonerrors.IsForbidden(err), "%v", err)
+	require.NoError(t, patch(nil, env()), "the owner without a limited key")
+}
+
 // A resume is judged as a create.
 func TestResumeWorkloadWithKeyDirectories(t *testing.T) {
 	commonconfig.SetValue("db.enable", "true")

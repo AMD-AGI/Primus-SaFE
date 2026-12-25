@@ -111,6 +111,28 @@ func TestIsolatedUserRole(t *testing.T) {
 	}
 }
 
+// An important user who is isolated gets high priority and no privileged containers, which reach those of other users on
+// the node.
+func TestIsolatedImportantUser(t *testing.T) {
+	f := newIsolatedFixture(t)
+	for user, privileged := range map[string]bool{isolatedUser: false, ptMember: true} {
+		u := &v1.User{}
+		require.NoError(t, f.cli.Get(t.Context(), client.ObjectKey{Name: user}, u))
+		u.Spec.Resources[common.UserImportantWorkspaces] = []string{ptWorkspace}
+		require.NoError(t, f.cli.Update(t.Context(), u))
+		require.True(t, f.allowed(t, user, "", generatePriority(common.HighPriorityInt), v1.CreateVerb), user)
+		require.Equal(t, privileged, f.allowed(t, user, "", authority.WorkloadPrivilegedKind, v1.CreateVerb), user)
+		for _, field := range []string{"privileged", "dockerInPod"} {
+			body, err := json.Marshal(map[string]any{"displayName": "pt", "workspaceId": ptWorkspace, "images": []string{"img"},
+				"entryPoints": []string{"sleep"}, "groupVersionKind": map[string]string{"version": "v1", "kind": common.PytorchJobKind},
+				"resources": []map[string]any{{"replica": 1, "cpu": "1", "memory": "1Gi"}}, field: true})
+			require.NoError(t, err)
+			_, err = f.h.createWorkload(f.ginContext(t, user, http.MethodPost, string(body)))
+			require.Equal(t, !privileged, commonerrors.IsForbidden(err), "%s, %s: %v", user, field, err)
+		}
+	}
+}
+
 // listQuery lists the workloads as user and returns the SQL condition of the query.
 func (f *privilegedTemplateFixture) listQuery(t *testing.T, user, query string) (string, []any, error) {
 	t.Helper()

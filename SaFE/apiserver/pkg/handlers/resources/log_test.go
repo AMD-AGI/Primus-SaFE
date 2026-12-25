@@ -8,6 +8,7 @@ package resources
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -18,6 +19,7 @@ import (
 	"time"
 
 	"github.com/golang/mock/gomock"
+	"github.com/lib/pq"
 	testifyassert "github.com/stretchr/testify/assert"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
@@ -991,6 +993,29 @@ func TestWaitForDumpLogJobCompletion(t *testing.T) {
 	h3, _ := newAdminHandlerWithObjects()
 	_, err = h3.waitForDumpLogJobCompletion(context.Background(), "missing", 0)
 	testifyassert.Error(t, err)
+}
+
+// A workload created again under the id of a deleted one keeps the creation time of its record, and has a dump job of its
+// own.
+func TestDumpLogJobIdOfAWorkloadCreatedAgain(t *testing.T) {
+	commonconfig.SetValue("db.enable", "true")
+	t.Cleanup(func() { commonconfig.UnsetValue("db.enable") })
+	uid := ""
+	db := mockdb.NewMockInterface(gomock.NewController(t))
+	db.EXPECT().GetWorkload(gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, id string) (*dbclient.Workload, error) {
+		return &dbclient.Workload{WorkloadId: id, Workspace: "ws-1", WorkloadUId: sql.NullString{String: uid, Valid: uid != ""},
+			CreationTime: pq.NullTime{Time: time.Unix(1700000000, 0), Valid: true}}, nil
+	}).AnyTimes()
+	h := &Handler{dbClient: db}
+	seen := map[string]string{}
+	for _, uid = range []string{"", "first", "second"} {
+		w, err := h.getWorkloadForAuth(t.Context(), "wl-1")
+		assert.NoError(t, err)
+		id := dumpLogJobId(w)
+		assert.Equal(t, id, dumpLogJobId(w))
+		assert.NotContains(t, seen, id, "UID %q", uid)
+		seen[id] = uid
+	}
 }
 
 func TestDownloadWorkloadLogHandler(t *testing.T) {
