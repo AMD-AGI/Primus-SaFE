@@ -17,11 +17,15 @@ import (
 	"github.com/stretchr/testify/require"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	k8sfake "k8s.io/client-go/kubernetes/fake"
+	k8stesting "k8s.io/client-go/testing"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
+	"github.com/AMD-AIG-AIMA/SAFE/apiserver/pkg/handlers/authority"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/common"
 	commonconfig "github.com/AMD-AIG-AIMA/SAFE/common/pkg/config"
 	dbclient "github.com/AMD-AIG-AIMA/SAFE/common/pkg/database/client"
@@ -67,6 +71,8 @@ func TestChosenWorkloadIdOfARecordedWorkload(t *testing.T) {
 		{"the own one of another workspace", ptOtherManager, "", ptOtherManager, ptOther, false},
 		{"one of the workspace, which the user reads", ptMember, "", ptManager, ptWorkspace, true},
 		{"one of another workspace", ptMember, "", ptOtherManager, ptOther, false},
+		{"one the user reads by its name", "named", "", ptManager, ptWorkspace, true},
+		{"one the user does not read", "creator", "", ptManager, ptWorkspace, false},
 		{"by an administrator for a member", ptAdmin, ptMember, ptManager, ptWorkspace, true},
 		{"by an administrator for a user outside the workspace", ptAdmin, "outsider", ptMember, ptWorkspace, false},
 		{"by an administrator for the owner of the record", ptAdmin, "gone", "gone", ptWorkspace, true},
@@ -75,6 +81,14 @@ func TestChosenWorkloadIdOfARecordedWorkload(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			f := newPrivilegedTemplateFixture(t)
 			require.NoError(t, f.cli.Create(t.Context(), &v1.User{ObjectMeta: metav1.ObjectMeta{Name: "outsider"}, Spec: v1.UserSpec{Roles: []v1.UserRole{v1.DefaultRole}}}))
+			for name, roles := range map[string][]v1.UserRole{"creator": {"creator"}, "named": {"creator", "named"}} {
+				require.NoError(t, f.cli.Create(t.Context(), &v1.User{ObjectMeta: metav1.ObjectMeta{Name: name}, Spec: v1.UserSpec{
+					Roles: roles, Resources: map[string][]string{common.UserWorkspaces: {ptWorkspace}}}}))
+			}
+			require.NoError(t, f.cli.Create(t.Context(), &v1.Role{ObjectMeta: metav1.ObjectMeta{Name: "creator"}, Rules: []v1.PolicyRule{{
+				Resources: []string{"workload", "workload/low-priority"}, GrantedUsers: []string{authority.GrantedWorkspaceUser}, Verbs: []v1.RoleVerb{v1.CreateVerb}}}}))
+			require.NoError(t, f.cli.Create(t.Context(), &v1.Role{ObjectMeta: metav1.ObjectMeta{Name: "named"}, Rules: []v1.PolicyRule{{
+				Resources: []string{"workload"}, GrantedUsers: []string{"train"}, Verbs: []v1.RoleVerb{v1.GetVerb}}}}))
 			db := mockdb.NewMockInterface(gomock.NewController(t))
 			db.EXPECT().GetWorkload(gomock.Any(), "train").DoAndReturn(func(context.Context, string) (*dbclient.Workload, error) {
 				if tt.recorded == "" {
@@ -96,5 +110,38 @@ func TestChosenWorkloadIdOfARecordedWorkload(t *testing.T) {
 			created := f.cli.Get(t.Context(), client.ObjectKey{Name: "train"}, &v1.Workload{})
 			require.Equal(t, tt.allowed, created == nil, "%v", created)
 		})
+	}
+}
+
+// A refused id leaves nothing of the workload behind, such as the Secret made for a runner set, and a user who may not
+// create the workload is told that and not that the id is taken.
+func TestARefusedWorkloadIdLeavesNoSecret(t *testing.T) {
+	for key, value := range map[string]string{"db.enable": "true", "cicd.enable": "true"} {
+		commonconfig.SetValue(key, value)
+		t.Cleanup(func() { commonconfig.UnsetValue(key) })
+	}
+	for user, kind := range map[string]string{ptManager: common.CICDScaleRunnerSetKind, "outsider": common.PytorchJobKind} {
+		forbidden := user == "outsider"
+		f := newPrivilegedTemplateFixture(t)
+		clientSet := k8sfake.NewSimpleClientset()
+		made := 0
+		clientSet.PrependReactor("create", "secrets", func(k8stesting.Action) (bool, runtime.Object, error) { made++; return false, nil, nil })
+		f.h.clientSet = clientSet
+		require.NoError(t, f.cli.Create(t.Context(), &v1.User{ObjectMeta: metav1.ObjectMeta{Name: "outsider"}, Spec: v1.UserSpec{Roles: []v1.UserRole{v1.DefaultRole}}}))
+		db := mockdb.NewMockInterface(gomock.NewController(t))
+		db.EXPECT().GetWorkload(gomock.Any(), "runners").Return(&dbclient.Workload{WorkloadId: "runners", Workspace: ptOther}, nil).AnyTimes()
+		f.h.dbClient = db
+		body, err := json.Marshal(map[string]any{"displayName": "pt", "workloadId": "runners", "workspaceId": ptWorkspace,
+			"groupVersionKind": map[string]string{"version": "v1", "kind": kind}, "images": []string{"img"}, "entryPoints": []string{"sleep"},
+			"resources": []map[string]any{{"replica": 1, "cpu": "1", "memory": "1Gi"}},
+			"env":       map[string]string{common.GithubConfigUrl: "https://github.com/test/repo", GithubPAT: "test-token"}})
+		require.NoError(t, err)
+		_, err = f.h.createWorkload(f.ginContext(t, user, http.MethodPost, string(body)))
+		require.Equal(t, forbidden, commonerrors.IsForbidden(err), "%s: %v", user, err)
+		require.Equal(t, !forbidden, commonerrors.IsAlreadyExist(err), "%s: %v", user, err)
+		require.Equal(t, !forbidden, made == 1, "%s: %d", user, made)
+		secrets, err := clientSet.CoreV1().Secrets(common.PrimusSafeNamespace).List(t.Context(), metav1.ListOptions{})
+		require.NoError(t, err)
+		require.Empty(t, secrets.Items)
 	}
 }

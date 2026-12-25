@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"path"
 	"strings"
 	"time"
 
@@ -44,6 +45,7 @@ var maxBatchNum int32 = 10000
 
 type workloadInfo struct {
 	workloadId string
+	uid        string
 	cluster    string
 	startTime  time.Time
 	endTime    time.Time
@@ -160,7 +162,7 @@ func (r *DumpLogJobReconciler) processDumpLogJob(ctx context.Context, job *v1.Op
 		return ctrlruntime.Result{}, err
 	}
 	err = r.upload(ctx, opensearchClient, job, workload, total)
-	logName := buildLogName(job, workload.workloadId)
+	logName := buildLogName(workload)
 	if err != nil {
 		if err2 := r.s3Client.DeleteObject(ctx, logName, 0); err2 != nil {
 			klog.ErrorS(err2, "failed to delete object", "object", logName)
@@ -187,7 +189,7 @@ var errEnoughParts = errors.New("the upload has as many parts as S3 takes")
 // upload of parts of at least minBatchSize, the last excepted.
 func (r *DumpLogJobReconciler) upload(ctx context.Context, client *commonsearch.SearchClient, job *v1.OpsJob,
 	workload *workloadInfo, total int) error {
-	param := &commons3.MultiUploadParam{Key: buildLogName(job, workload.workloadId), PartNumber: 1}
+	param := &commons3.MultiUploadParam{Key: buildLogName(workload), PartNumber: 1}
 	sendPart := func() error {
 		if param.UploadId == "" {
 			id, err := r.s3Client.CreateMultiPartUpload(ctx, param.Key, job.GetLeftTime())
@@ -277,6 +279,7 @@ func (r *DumpLogJobReconciler) getInputWorkload(ctx context.Context, job *v1.Ops
 		if err != nil {
 			return nil, err
 		}
+		result.uid = dbutils.ParseNullString(workload.WorkloadUId)
 		result.cluster = workload.Cluster
 		result.startTime = dbutils.ParseNullTime(workload.CreationTime)
 		result.endTime = dbutils.ParseNullTime(workload.EndTime)
@@ -285,6 +288,7 @@ func (r *DumpLogJobReconciler) getInputWorkload(ctx context.Context, job *v1.Ops
 		if err := r.Get(ctx, client.ObjectKey{Name: param.Value}, workload); err != nil {
 			return nil, err
 		}
+		result.uid = string(workload.UID)
 		result.cluster = v1.GetClusterId(workload)
 		result.startTime = workload.CreationTimestamp.Time
 		result.endTime = workload.EndTime()
@@ -435,7 +439,8 @@ func serializeSearchResponse(data *commonsearch.OpenSearchLogResponse) string {
 	return logBuffer.String()
 }
 
-// buildLogName returns the key of the object a dump job writes: a file named after the workload, below the UID of the job.
-func buildLogName(job *v1.OpsJob, workloadId string) string {
-	return string(job.UID) + "/" + workloadId + ".log"
+// buildLogName returns the key of the object a dump job writes: a file named after the workload, below the UID of the
+// workload. Later dumps of the workload replace it, and a workload created again under the id has its own.
+func buildLogName(workload *workloadInfo) string {
+	return path.Join(workload.uid, workload.workloadId+".log")
 }

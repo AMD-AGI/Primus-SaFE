@@ -663,6 +663,10 @@ func (h *Handler) createDumpLogJobInternal(ctx context.Context,
 	jobId := dumpLogJobId(workload)
 	job := &v1.OpsJob{}
 	if h.Get(ctx, client.ObjectKey{Name: jobId}, job) == nil {
+		// Ids of ops jobs can be chosen, so the job is looked at before its log is given out.
+		if param := job.GetParameter(v1.ParameterWorkload); param == nil || param.Value != workload.Name || job.Spec.Type != v1.OpsJobDumpLogType {
+			return nil, commonerrors.NewAlreadyExist(fmt.Sprintf("the ops job %s is not a dump of the workload's logs", jobId))
+		}
 		return job, nil
 	}
 	// Build the OpsJob

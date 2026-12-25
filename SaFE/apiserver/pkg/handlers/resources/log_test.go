@@ -995,6 +995,16 @@ func TestWaitForDumpLogJobCompletion(t *testing.T) {
 	testifyassert.Error(t, err)
 }
 
+// An ops job of the name that dumps another workload is not taken for the workload's.
+func TestDumpLogJobOfAnotherWorkloadIsRefused(t *testing.T) {
+	w := newWorkloadForLog("wl-1", "c1", "ws-1")
+	other := &v1.OpsJob{ObjectMeta: metav1.ObjectMeta{Name: dumpLogJobId(w)}, Spec: v1.OpsJobSpec{Type: v1.OpsJobDumpLogType,
+		Inputs: []v1.Parameter{{Name: v1.ParameterWorkload, Value: dumpLogJobId(w)}}}}
+	h, user := newAdminHandlerWithObjects(w, other)
+	_, err := h.createDumpLogJobInternal(t.Context(), w, user, &view.DownloadWorkloadLogRequest{TimeoutSecond: 60})
+	testifyassert.Error(t, err)
+}
+
 // A workload created again under the id of a deleted one keeps the creation time of its record, and has a dump job of its
 // own.
 func TestDumpLogJobIdOfAWorkloadCreatedAgain(t *testing.T) {
@@ -1041,6 +1051,7 @@ func TestDownloadWorkloadLogHandler(t *testing.T) {
 		// Pre-seed the dump-log job so createDumpLogJobInternal returns it and
 		// waitForDumpLogJobCompletion immediately reads the endpoint output.
 		dumpJob := succeededDumpLogJob(dumpLogJobId(wl), "https://s3/wl-1.tar.gz")
+		dumpJob.Spec = v1.OpsJobSpec{Type: v1.OpsJobDumpLogType, Inputs: []v1.Parameter{{Name: v1.ParameterWorkload, Value: wl.Name}}}
 		h, user := newAdminHandlerWithObjects(wl, dumpJob)
 
 		rsp := httptest.NewRecorder()

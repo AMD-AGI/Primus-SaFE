@@ -170,11 +170,6 @@ func (h *Handler) createWorkload(c *gin.Context) (interface{}, error) {
 		}
 		return nil, commonerrors.NewBadRequest(err.Error())
 	}
-	if req.WorkloadId != "" {
-		if err = h.checkRecordedWorkloadId(ctx, mainWorkload, requestUser); err != nil {
-			return nil, err
-		}
-	}
 	var preheatWorkloads []*v1.Workload
 	isSucceed := false
 	defer func() {
@@ -182,6 +177,16 @@ func (h *Handler) createWorkload(c *gin.Context) (interface{}, error) {
 			h.cleanUpWorkloads(ctx, mainWorkload, preheatWorkloads)
 		}
 	}()
+
+	if req.WorkloadId != "" {
+		// Only one who may create the workload learns that the id is taken.
+		if err = h.authWorkloadAction(c, mainWorkload, v1.CreateVerb, v1.WorkloadKind, requestUser, roles); err != nil {
+			return nil, err
+		}
+		if err = h.checkRecordedWorkloadId(ctx, mainWorkload, requestUser); err != nil {
+			return nil, err
+		}
+	}
 
 	if req.Preheat {
 		preheatWorkloads, err = h.createPreheatWorkloads(c, mainWorkload, req, requestUser, roles)
@@ -1403,6 +1408,7 @@ func (h *Handler) checkRecordedWorkloadId(ctx context.Context, workload *v1.Work
 	allowed, err := h.accessController.Allowed(authority.AccessInput{
 		Context:       userCtx,
 		ResourceKind:  v1.WorkloadKind,
+		ResourceName:  workload.Name,
 		ResourceOwner: recordedOwner,
 		Verb:          v1.GetVerb,
 		Workspaces:    []string{recorded.Workspace},
