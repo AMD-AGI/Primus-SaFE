@@ -122,8 +122,8 @@ var derivingCalls = map[string]bool{"WithTimeout": true, "WithCancel": true, "Wi
 	"WithValue": true, "WithoutCancel": true, "WithCancelCause": true, "WithTimeoutCause": true}
 
 // overlayingCalls put the overlay of an identity on the context they are given, or leave it as it is
-// (extauth.WithOverlay, WithoutIdentity): the result is as much the request's as their first argument.
-var overlayingCalls = map[string]bool{"WithOverlay": true, "WithoutIdentity": true}
+// (extauth.WithOverlay, WithoutIdentity, WithRecordedGroups): the result is as much the request's as their first argument.
+var overlayingCalls = map[string]bool{"WithOverlay": true, "WithoutIdentity": true, "WithRecordedGroups": true}
 
 // fromRequest reports why e is not the context of the request, or "" when it is. An
 // identifier is followed to every assignment of it in the function and the functions around it

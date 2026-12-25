@@ -7,6 +7,7 @@ package resources
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -643,13 +644,23 @@ func (h *Handler) downloadWorkloadLog(c *gin.Context) (*view.DownloadWorkloadLog
 	return &view.DownloadWorkloadLogResponse{DownloadURL: downloadURL}, nil
 }
 
-// createDumpLogJobInternal creates a DumpLog OpsJob for the specified workload.
+// dumpLogJobId returns the id of the job that dumps the logs of a workload for a download. It ends in a hash of what
+// tells the run of the workload from every other, so that no two share a job, whatever their ids: one created again, or
+// by another user under the id of a deleted one, has its own.
+func dumpLogJobId(workload *v1.Workload) string {
+	run := fmt.Sprintf("%s/%s/%s/%d", workload.Spec.Workspace, workload.Name, workload.UID, workload.CreationTimestamp.Unix())
+	hash := fmt.Sprintf("-%x", sha256.Sum256([]byte(run)))[:17]
+	jobId := "down-" + workload.Name
+	if room := commonutils.MaxNameLength - len(hash); len(jobId) > room {
+		jobId = strings.TrimRight(jobId[:room], "-.")
+	}
+	return jobId + hash
+}
+
+// createDumpLogJobInternal creates a DumpLog OpsJob for the specified workload, or returns the one it has.
 func (h *Handler) createDumpLogJobInternal(ctx context.Context,
 	workload *v1.Workload, requestUser *v1.User, req *view.DownloadWorkloadLogRequest) (*v1.OpsJob, error) {
-	jobId := "down-" + workload.Name
-	if len(jobId) > commonutils.MaxNameLength {
-		jobId = jobId[:commonutils.MaxNameLength]
-	}
+	jobId := dumpLogJobId(workload)
 	job := &v1.OpsJob{}
 	if h.Get(ctx, client.ObjectKey{Name: jobId}, job) == nil {
 		return job, nil
