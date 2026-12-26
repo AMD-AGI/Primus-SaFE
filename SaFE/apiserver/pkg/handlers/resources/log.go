@@ -30,6 +30,7 @@ import (
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/common"
 	commonconfig "github.com/AMD-AIG-AIMA/SAFE/common/pkg/config"
 	dbclient "github.com/AMD-AIG-AIMA/SAFE/common/pkg/database/client"
+	dbutils "github.com/AMD-AIG-AIMA/SAFE/common/pkg/database/utils"
 	commonerrors "github.com/AMD-AIG-AIMA/SAFE/common/pkg/errors"
 	commonsearch "github.com/AMD-AIG-AIMA/SAFE/common/pkg/opensearch"
 	commonutils "github.com/AMD-AIG-AIMA/SAFE/common/pkg/utils"
@@ -222,19 +223,29 @@ func (h *Handler) getWorkloadEvent(c *gin.Context) (interface{}, error) {
 
 // limitEvents limits the events of a workload, which are found by the start of its id, to those of its own object and
 // Pods for a user who reads their own workloads only: the name of an object of another workload can start with the id too.
+// Before the workload is dispatched it has no object, and one with its name belongs to another workload.
 func (h *Handler) limitEvents(c *gin.Context, workload *v1.Workload, query *view.ListLogRequest) error {
 	own, err := h.accessController.OwnWorkloadsOnly(c)
 	if err != nil || own == "" {
 		return err
 	}
 	ctx := c.Request.Context()
-	var kinds []string
-	for _, gvk := range commonworkload.GetWorkloadGVK(workload) {
-		template, err := commonworkload.GetResourceTemplateByGVK(ctx, h.Client, gvk)
-		if err != nil {
-			return err
+	objects := func(kinds, names []string) map[string]any {
+		return map[string]any{"bool": map[string]any{"filter": []map[string]any{
+			{"terms": map[string]any{"involvedObject.kind.keyword": kinds}},
+			{"terms": map[string]any{"involvedObject.name.keyword": names}}}}}
+	}
+	var should []map[string]any
+	if _, dispatched := firstDispatchTime(workload); dispatched {
+		var kinds []string
+		for _, gvk := range commonworkload.GetWorkloadGVK(workload) {
+			template, err := commonworkload.GetResourceTemplateByGVK(ctx, h.Client, gvk)
+			if err != nil {
+				return err
+			}
+			kinds = append(kinds, template.SpecKind())
 		}
-		kinds = append(kinds, template.SpecKind())
+		should = append(should, objects(kinds, []string{workload.Name}))
 	}
 	pods := workload.Status.Pods
 	if commonconfig.IsDBEnable() {
@@ -242,19 +253,26 @@ func (h *Handler) limitEvents(c *gin.Context, workload *v1.Workload, query *view
 		if err != nil {
 			return err
 		}
-		pods = dbclient.WorkloadPodsToV1(rows)
+		if pods = dbclient.WorkloadPodsToV1(rows); len(pods) == 0 {
+			// A workload whose status is not offloaded, such as a sandbox, has its Pods in its record.
+			record, err := h.dbClient.GetWorkload(ctx, workload.Name)
+			if err != nil {
+				return err
+			}
+			if str := dbutils.ParseNullString(record.Pods); str != "" {
+				if err = json.Unmarshal([]byte(str), &pods); err != nil {
+					return err
+				}
+			}
+		}
 	}
 	podNames := make([]string, 0, len(pods))
 	for i := range pods {
 		podNames = append(podNames, pods[i].PodId)
 	}
-	objects := func(kinds, names []string) map[string]any {
-		return map[string]any{"bool": map[string]any{"filter": []map[string]any{
-			{"terms": map[string]any{"involvedObject.kind.keyword": kinds}},
-			{"terms": map[string]any{"involvedObject.name.keyword": names}}}}}
-	}
-	query.Filters = append(query.Filters, commonsearch.OpenSearchField{"bool": map[string]any{"minimum_should_match": 1,
-		"should": []map[string]any{objects(kinds, []string{workload.Name}), objects([]string{common.PodKind}, podNames)}}})
+	should = append(should, objects([]string{common.PodKind}, podNames))
+	query.Filters = append(query.Filters, commonsearch.OpenSearchField{
+		"bool": map[string]any{"minimum_should_match": 1, "should": should}})
 	return nil
 }
 

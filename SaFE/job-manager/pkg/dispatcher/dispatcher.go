@@ -370,6 +370,9 @@ func (r *DispatcherReconciler) processWorkload(ctx context.Context, adminWorkloa
 		klog.Infof("the workload is dispatched, name: %s, dispatch count: %d, max retry: %d",
 			adminWorkload.Name, v1.GetWorkloadDispatchCnt(adminWorkload), adminWorkload.Spec.MaxRetry)
 	} else {
+		if err = checkObjectOwner(obj, adminWorkload); err != nil {
+			return ctrlruntime.Result{}, err
+		}
 		if err = r.markAsDispatched(ctx, adminWorkload); err != nil {
 			return ctrlruntime.Result{}, err
 		}
@@ -1771,6 +1774,19 @@ func atomBootstrapPort(workload *v1.Workload) (int, bool) {
 		return 0, false
 	}
 	return port, true
+}
+
+// checkObjectOwner refuses the object found under the name of the workload when its label names another workload, and
+// for the workload of an isolated user also when it has no label. Ephemeral runners are created and labelled by the
+// runner controller, so they are not checked.
+func checkObjectOwner(obj *unstructured.Unstructured, workload *v1.Workload) error {
+	owner := v1.GetWorkloadId(obj)
+	if owner == getRootWorkloadId(workload) || commonworkload.IsCICDEphemeralRunner(workload) ||
+		owner == "" && !v1.IsNodeVolumesOff(workload) {
+		return nil
+	}
+	return commonerrors.NewInternalError(fmt.Sprintf("the name %s is taken by a %s that is not of this workload",
+		obj.GetName(), obj.GetKind()))
 }
 
 // checkK8sServiceOwner verifies that the workload owns the data-plane Service.

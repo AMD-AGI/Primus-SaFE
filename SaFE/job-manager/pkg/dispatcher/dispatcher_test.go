@@ -2248,6 +2248,69 @@ func TestProcessWorkloadDispatchPath(t *testing.T) {
 	assert.NilError(t, err)
 }
 
+// TestProcessWorkloadRefusesTheObjectOfAnotherWorkload checks that a workload does not take over an object it finds under
+// its name: one of another workload, and for an isolated user also one without the label. The component workloads of a
+// root workload find the label of the root, and the runner controller labels the ephemeral runners itself.
+func TestProcessWorkloadRefusesTheObjectOfAnotherWorkload(t *testing.T) {
+	for _, tt := range []struct {
+		name, label, root, kind string
+		isolated, refused       bool
+	}{
+		{name: "the own object", label: "train-0"},
+		{name: "the own object of an isolated user", label: "train-0", isolated: true},
+		{name: "the object of a component workload", label: "train", root: "train"},
+		{name: "a component of another workload", label: "train", refused: true},
+		{name: "a component of another workload, for an isolated user", label: "train", isolated: true, refused: true},
+		{name: "an object of another workload, for a component workload", label: "train-0", root: "train", refused: true},
+		{name: "an object without the label"},
+		{name: "an object without the label, for an isolated user", isolated: true, refused: true},
+		{name: "an ephemeral runner", label: "runners", kind: common.CICDEphemeralRunnerKind},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			obj := &unstructured.Unstructured{Object: map[string]any{}}
+			obj.SetName("train-0")
+			if tt.label != "" {
+				obj.SetLabels(map[string]string{v1.WorkloadIdLabel: tt.label})
+			}
+			w := &v1.Workload{ObjectMeta: metav1.ObjectMeta{Name: "train-0"}}
+			w.Spec.GroupVersionKind.Kind = tt.kind
+			if tt.root != "" {
+				v1.SetLabel(w, v1.RootWorkloadIdLabel, tt.root)
+			}
+			if tt.isolated {
+				v1.SetAnnotation(w, v1.WorkloadNodeVolumesOffAnnotation, v1.TrueStr)
+			}
+			err := checkObjectOwner(obj, w)
+			assert.Equal(t, err != nil, tt.refused)
+			assert.Equal(t, jobutils.IsUnrecoverableError(err), tt.refused)
+			if tt.kind != "" {
+				return
+			}
+
+			patches := gomonkey.NewPatches()
+			defer patches.Reset()
+			patches.ApplyFunc(syncer.GetClusterClientSets,
+				func(*commonutils.ObjectManager, string) (*syncer.ClusterClientSets, error) {
+					return monkeyDispatchClientSets(), nil
+				})
+			patches.ApplyFunc(commonworkload.GetResourceTemplate,
+				func(context.Context, ctrlclient.Client, *v1.Workload) (*v1.ResourceTemplate, error) {
+					return &v1.ResourceTemplate{}, nil
+				})
+			patches.ApplyFunc(jobutils.GetObject,
+				func(context.Context, *commonclient.ClientFactory, string, string, schema.GroupVersionKind) (*unstructured.Unstructured, error) {
+					return obj, nil
+				})
+			dispatched := false
+			patches.ApplyPrivateMethod(reflect.TypeOf(&DispatcherReconciler{}), "markAsDispatched",
+				func(_ *DispatcherReconciler, _ context.Context, _ *v1.Workload) error { dispatched = true; return nil })
+			_, err = (&DispatcherReconciler{}).processWorkload(context.Background(), w)
+			assert.Equal(t, err != nil, tt.refused)
+			assert.Equal(t, dispatched, !tt.refused)
+		})
+	}
+}
+
 // TestDispatcherReconcileToProcess drives Reconcile through generateJobPort into
 // processWorkload (patched) for a dispatched, non-TorchFT workload.
 func TestDispatcherReconcileToProcess(t *testing.T) {
