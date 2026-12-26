@@ -223,29 +223,23 @@ func (h *Handler) getWorkloadEvent(c *gin.Context) (interface{}, error) {
 
 // limitEvents limits the events of a workload, which are found by the start of its id, to those of its own object and
 // Pods for a user who reads their own workloads only: the name of an object of another workload can start with the id too.
-// Before the workload is dispatched it has no object, and one with its name belongs to another workload.
+// An object with the name of a workload that is not dispatched, or that has component objects only, is not its own.
 func (h *Handler) limitEvents(c *gin.Context, workload *v1.Workload, query *view.ListLogRequest) error {
 	own, err := h.accessController.OwnWorkloadsOnly(c)
 	if err != nil || own == "" {
 		return err
 	}
 	ctx := c.Request.Context()
-	objects := func(kinds, names []string) map[string]any {
-		return map[string]any{"bool": map[string]any{"filter": []map[string]any{
-			{"terms": map[string]any{"involvedObject.kind.keyword": kinds}},
-			{"terms": map[string]any{"involvedObject.name.keyword": names}}}}}
-	}
 	var should []map[string]any
-	if _, dispatched := firstDispatchTime(workload); dispatched {
-		var kinds []string
-		for _, gvk := range commonworkload.GetWorkloadGVK(workload) {
-			template, err := commonworkload.GetResourceTemplateByGVK(ctx, h.Client, gvk)
-			if err != nil {
-				return err
-			}
-			kinds = append(kinds, template.SpecKind())
+	gvk := commonworkload.GetWorkloadGVK(workload)[0]
+	if v1.GetWorkloadDispatchCnt(workload) > 0 && gvk == workload.ToSchemaGVK() {
+		template, err := commonworkload.GetResourceTemplateByGVK(ctx, h.Client, gvk)
+		if err != nil {
+			return err
 		}
-		should = append(should, objects(kinds, []string{workload.Name}))
+		should = append(should, map[string]any{"bool": map[string]any{"filter": []map[string]any{
+			{"term": map[string]any{"involvedObject.kind.keyword": template.SpecKind()}},
+			{"term": map[string]any{"involvedObject.name.keyword": workload.Name}}}}})
 	}
 	pods := workload.Status.Pods
 	if commonconfig.IsDBEnable() {
@@ -266,11 +260,13 @@ func (h *Handler) limitEvents(c *gin.Context, workload *v1.Workload, query *view
 			}
 		}
 	}
-	podNames := make([]string, 0, len(pods))
+	podUids := make([]string, 0, len(pods))
 	for i := range pods {
-		podNames = append(podNames, pods[i].PodId)
+		if pods[i].PodUid != "" {
+			podUids = append(podUids, pods[i].PodUid)
+		}
 	}
-	should = append(should, objects([]string{common.PodKind}, podNames))
+	should = append(should, map[string]any{"terms": map[string]any{"involvedObject.uid.keyword": podUids}})
 	query.Filters = append(query.Filters, commonsearch.OpenSearchField{
 		"bool": map[string]any{"minimum_should_match": 1, "should": should}})
 	return nil

@@ -32,7 +32,6 @@ import (
 	mockdb "github.com/AMD-AIG-AIMA/SAFE/common/pkg/database/client/mock"
 	commonerrors "github.com/AMD-AIG-AIMA/SAFE/common/pkg/errors"
 	commonsearch "github.com/AMD-AIG-AIMA/SAFE/common/pkg/opensearch"
-	commonworkload "github.com/AMD-AIG-AIMA/SAFE/common/pkg/workload"
 )
 
 const isolatedUser = "pt-isolated"
@@ -255,31 +254,32 @@ func TestIsolatedUserChoosesANewWorkloadId(t *testing.T) {
 
 // The events of a workload are found by the start of its id. An isolated user gets those of the workload's own object and
 // Pods only, and none of another workload whose id starts with the same text; a member with the default role gets them all.
-// A workload that is not dispatched has no object yet, so one with its name belongs to another workload.
+// A workload that is not dispatched has no object yet, and one of component objects none of its name, so an object with
+// that name belongs to another workload.
 func TestIsolatedUserReadsEventsOfTheOwnObjects(t *testing.T) {
 	const (
-		object = `{"bool":{"filter":[{"terms":{"involvedObject.kind.keyword":["PyTorchJob"]}},{"terms":{"involvedObject.name.keyword":["train"]}}]}}`
-		pods   = `{"bool":{"filter":[{"terms":{"involvedObject.kind.keyword":["Pod"]}},{"terms":{"involvedObject.name.keyword":["train-master-0","train-worker-0"]}}]}}`
-		noPods = `{"bool":{"filter":[{"terms":{"involvedObject.kind.keyword":["Pod"]}},{"terms":{"involvedObject.name.keyword":[]}}]}}`
+		object = `{"bool":{"filter":[{"term":{"involvedObject.kind.keyword":"PyTorchJob"}},{"term":{"involvedObject.name.keyword":"train"}}]}}`
+		pods   = `{"terms":{"involvedObject.uid.keyword":["pod-1","pod-2"]}}`
+		noPods = `{"terms":{"involvedObject.uid.keyword":[]}}`
 	)
 	var body []byte
 	withOpenSearch(t, "c1", emptyHits)
 	t.Cleanup(commonsearch.RegisterClientForTest("c1", commonsearch.NewTestSearchClient(
 		func(_, _ time.Time, _, _ string, b []byte) ([]byte, error) { body = b; return []byte(emptyHits), nil })))
 	t.Cleanup(func() { commonconfig.UnsetValue("db.enable") })
-	rows := []*dbclient.WorkloadPod{{PodId: "train-master-0"}, {PodId: "train-worker-0"}}
-	dispatched := []metav1.Condition{{Type: string(v1.AdminDispatched), Reason: commonworkload.GenerateDispatchReason(1),
-		LastTransitionTime: metav1.Now()}}
+	uid := func(s string) sql.NullString { return sql.NullString{String: s, Valid: s != ""} }
+	rows := []*dbclient.WorkloadPod{{PodId: "train-master-0", PodUid: uid("pod-1")}, {PodId: "train-worker-0", PodUid: uid("pod-2")}, {PodId: "old"}}
 	for _, tt := range []struct {
-		name, user, column string
-		rows               []*dbclient.WorkloadPod
-		conditions         []metav1.Condition
-		want               string
+		name, user, kind, column string
+		rows                     []*dbclient.WorkloadPod
+		dispatches               int
+		want                     string
 	}{
-		{"dispatched", isolatedUser, "", rows, dispatched, object + "," + pods},
-		{"the Pods in the record of the workload", isolatedUser, `[{"podId":"train-master-0"},{"podId":"train-worker-0"}]`, nil, dispatched, object + "," + pods},
-		{"not dispatched", isolatedUser, "", nil, nil, noPods},
-		{"a member with the default role", ptMember, "", rows, dispatched, ""},
+		{"dispatched", isolatedUser, common.AuthoringKind, "", rows, 1, object + "," + pods},
+		{"the Pods in the record of the workload", isolatedUser, common.AuthoringKind, `[{"podId":"a","podUid":"pod-1"},{"podId":"b","podUid":"pod-2"}]`, nil, 1, object + "," + pods},
+		{"not dispatched", isolatedUser, common.AuthoringKind, "", nil, 0, noPods},
+		{"component objects", isolatedUser, common.TorchFTKind, "", rows, 1, pods},
+		{"a member with the default role", ptMember, common.AuthoringKind, "", rows, 1, ""},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			commonconfig.SetValue("db.enable", "true")
@@ -288,18 +288,15 @@ func TestIsolatedUserReadsEventsOfTheOwnObjects(t *testing.T) {
 				ObjectMeta: metav1.ObjectMeta{Name: "authoring", Labels: map[string]string{v1.WorkloadVersionLabel: "v1"},
 					Annotations: map[string]string{v1.WorkloadKindLabel: common.AuthoringKind}},
 				Spec: v1.ResourceTemplateSpec{GroupVersionKind: v1.GroupVersionKind{Version: "v1", Kind: common.PytorchJobKind}}}))
-			conditions, err := json.Marshal(tt.conditions)
-			require.NoError(t, err)
 			db := mockdb.NewMockInterface(gomock.NewController(t))
 			db.EXPECT().GetWorkload(gomock.Any(), "train").Return(&dbclient.Workload{WorkloadId: "train", Workspace: ptWorkspace, Cluster: "c1",
-				GVK: `{"version":"v1","kind":"Authoring"}`, UserId: sql.NullString{String: tt.user, Valid: true},
-				WorkloadUId: sql.NullString{String: "uid-1", Valid: true}, Pods: sql.NullString{String: tt.column, Valid: tt.column != ""},
-				Conditions: sql.NullString{String: string(conditions), Valid: true}}, nil).AnyTimes()
+				GVK: `{"version":"v1","kind":"` + tt.kind + `"}`, UserId: uid(tt.user), WorkloadUId: uid("uid-1"), Pods: uid(tt.column),
+				DispatchCount: tt.dispatches}, nil).AnyTimes()
 			db.EXPECT().ListWorkloadPods(gomock.Any(), "train", "uid-1").Return(tt.rows, nil).AnyTimes()
 			f.h.dbClient = db
 			c := f.ginContext(t, tt.user, http.MethodPost, `{}`)
 			c.Set(common.Name, "train")
-			_, err = f.h.getWorkloadEvent(c)
+			_, err := f.h.getWorkloadEvent(c)
 			require.NoError(t, err)
 			if tt.want == "" {
 				require.NotContains(t, string(body), "should")
@@ -313,7 +310,7 @@ func TestIsolatedUserReadsEventsOfTheOwnObjects(t *testing.T) {
 	commonconfig.SetValue("db.enable", "false")
 	f := newIsolatedFixture(t)
 	w := newWorkloadForLog("train", "c1", ptWorkspace)
-	w.Status.Pods = []v1.WorkloadPod{{PodId: "train-master-0"}, {PodId: "train-worker-0"}}
+	w.Status.Pods = []v1.WorkloadPod{{PodId: "a", PodUid: "pod-1"}, {PodId: "b", PodUid: "pod-2"}}
 	query := &view.ListLogRequest{}
 	require.NoError(t, f.h.limitEvents(f.ginContext(t, isolatedUser, http.MethodPost, `{}`), w, query))
 	require.Contains(t, string(buildSearchBody(query, w.Name)), `"should":[`+pods+`]`)

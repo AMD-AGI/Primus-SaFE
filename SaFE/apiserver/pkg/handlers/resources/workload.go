@@ -1212,7 +1212,7 @@ func (h *Handler) getAdminWorkload(ctx context.Context, workloadId string) (*v1.
 
 // getWorkloadForAuth retrieves a workload for authorization purposes.
 // Supports both database and etcd backends. From the database it includes the information for
-// auth checks, the times and the conditions of the workload.
+// auth checks, the times, the conditions and the dispatch count of the workload.
 func (h *Handler) getWorkloadForAuth(ctx context.Context, workloadId string) (*v1.Workload, error) {
 	if !commonconfig.IsDBEnable() {
 		return h.getAdminWorkload(ctx, workloadId)
@@ -1223,6 +1223,7 @@ func (h *Handler) getWorkloadForAuth(ctx context.Context, workloadId string) (*v
 	}
 	adminWorkload := generateWorkloadForAuth(workloadId, dbutils.ParseNullString(dbWorkload.UserId), dbWorkload.Workspace, dbWorkload.Cluster)
 	json.Unmarshal([]byte(dbWorkload.GVK), &adminWorkload.Spec.GroupVersionKind)
+	v1.SetLabel(adminWorkload, v1.WorkloadDispatchCntLabel, strconv.Itoa(dbWorkload.DispatchCount))
 	adminWorkload.UID = apitypes.UID(dbutils.ParseNullString(dbWorkload.WorkloadUId))
 	adminWorkload.CreationTimestamp = metav1.NewTime(dbutils.ParseNullTime(dbWorkload.CreationTime))
 	endTime := dbutils.ParseNullTime(dbWorkload.EndTime)
