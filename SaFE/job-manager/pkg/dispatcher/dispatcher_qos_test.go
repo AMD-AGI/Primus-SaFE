@@ -133,7 +133,9 @@ func TestDispatcherClearsTheAtomRootAnnotation(t *testing.T) {
 		})
 	patches.ApplyFunc(jobutils.GetObject,
 		func(context.Context, *commonclient.ClientFactory, string, string, schema.GroupVersionKind) (*unstructured.Unstructured, error) {
-			return &unstructured.Unstructured{}, nil
+			obj := &unstructured.Unstructured{}
+			obj.SetLabels(map[string]string{v1.WorkloadIdLabel: atomRootWorkload().Name})
+			return obj, nil
 		})
 	reflectType := reflect.TypeOf(&DispatcherReconciler{})
 	patches.ApplyPrivateMethod(reflectType, "markAsDispatched",

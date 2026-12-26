@@ -13,6 +13,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	sqrl "github.com/Masterminds/squirrel"
 	"github.com/gin-gonic/gin"
@@ -30,6 +31,7 @@ import (
 	dbclient "github.com/AMD-AIG-AIMA/SAFE/common/pkg/database/client"
 	mockdb "github.com/AMD-AIG-AIMA/SAFE/common/pkg/database/client/mock"
 	commonerrors "github.com/AMD-AIG-AIMA/SAFE/common/pkg/errors"
+	commonsearch "github.com/AMD-AIG-AIMA/SAFE/common/pkg/opensearch"
 )
 
 const isolatedUser = "pt-isolated"
@@ -207,23 +209,100 @@ func TestIsolatedUserKeepsTheRoleWhenAWorkspaceIsGranted(t *testing.T) {
 	require.True(t, hasWorkspaceAccess(user, &v1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: ptOther}}))
 }
 
-// An isolated user does not choose the id of a workload, because the logs and events of a workload are found by its id.
-func TestIsolatedUserDoesNotChooseTheWorkloadId(t *testing.T) {
-	f := newIsolatedFixture(t)
-	create := func(user, id string) error {
-		body, err := json.Marshal(map[string]any{
-			"displayName": "pt", "workloadId": id, "workspaceId": ptWorkspace, "images": []string{"img"}, "entryPoints": []string{"sleep"},
-			"groupVersionKind": map[string]string{"version": "v1", "kind": common.PytorchJobKind},
-			"resources":        []map[string]any{{"replica": 1, "cpu": "1", "memory": "1Gi"}},
+// An isolated user chooses an id that no workload on record has, whoever it belongs to and whether it was deleted, and
+// that does not start with such an id and a hyphen, as the names of the objects of a workload do. Without the records no
+// id is chosen. One who may not create the workload is not told that the id is taken.
+func TestIsolatedUserChoosesANewWorkloadId(t *testing.T) {
+	for _, tt := range []struct {
+		name, user, workspace, db string
+		records                   int
+		refused                   func(error) bool
+	}{
+		{"a new id", isolatedUser, ptWorkspace, "true", 0, nil},
+		{"an id on record", isolatedUser, ptWorkspace, "true", 1, commonerrors.IsAlreadyExist},
+		{"an id on record, in another workspace", isolatedUser, ptOther, "true", 1, commonerrors.IsForbidden},
+		{"no records", isolatedUser, ptWorkspace, "false", 0, commonerrors.IsForbidden},
+		{"a member with the default role", ptMember, ptWorkspace, "true", 1, nil},
+		{"a member with the default role, no records", ptMember, ptWorkspace, "false", 0, nil},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			commonconfig.SetValue("db.enable", tt.db)
+			t.Cleanup(func() { commonconfig.UnsetValue("db.enable") })
+			f := newIsolatedFixture(t)
+			db := mockdb.NewMockInterface(gomock.NewController(t))
+			// GetWorkload leaves out the deleted workloads, and the count has them.
+			db.EXPECT().GetWorkload(gomock.Any(), "train-job-0").Return(nil, commonerrors.NewNotFound(v1.WorkloadKind, "train-job-0")).AnyTimes()
+			db.EXPECT().CountWorkloads(gomock.Any(), sqrl.Eq{"workload_id": []string{"train", "train-job", "train-job-0"}}).Return(tt.records, nil).AnyTimes()
+			f.h.dbClient = db
+			body, err := json.Marshal(map[string]any{
+				"displayName": "pt", "workloadId": "train-job-0", "workspaceId": tt.workspace, "images": []string{"img"}, "entryPoints": []string{"sleep"},
+				"groupVersionKind": map[string]string{"version": "v1", "kind": common.PytorchJobKind},
+				"resources":        []map[string]any{{"replica": 1, "cpu": "1", "memory": "1Gi"}},
+			})
+			require.NoError(t, err)
+			_, err = f.h.createWorkload(f.ginContext(t, tt.user, http.MethodPost, string(body)))
+			created := f.cli.Get(t.Context(), client.ObjectKey{Name: "train-job-0"}, &v1.Workload{})
+			if tt.refused == nil {
+				require.NoError(t, err)
+				require.NoError(t, created)
+				return
+			}
+			require.True(t, tt.refused(err), "%v", err)
+			require.Error(t, created)
 		})
-		require.NoError(t, err)
-		_, err = f.h.createWorkload(f.ginContext(t, user, http.MethodPost, string(body)))
-		return err
 	}
-	err := create(isolatedUser, "train")
-	require.True(t, commonerrors.IsForbidden(err), "%v", err)
-	require.ErrorContains(t, err, "workloadId")
-	require.NoError(t, create(ptMember, "train"))
+}
+
+// The events of a workload are found by the start of its id. An isolated user gets those of the Pods recorded for the
+// workload only, and none of another workload whose id starts with the same text; a member with the default role gets
+// them all.
+func TestIsolatedUserReadsEventsOfTheOwnPods(t *testing.T) {
+	const pods = `{"terms":{"involvedObject.uid.keyword":["pod-1","pod-2"]}}`
+	var body []byte
+	withOpenSearch(t, "c1", emptyHits)
+	t.Cleanup(commonsearch.RegisterClientForTest("c1", commonsearch.NewTestSearchClient(
+		func(_, _ time.Time, _, _ string, b []byte) ([]byte, error) { body = b; return []byte(emptyHits), nil })))
+	t.Cleanup(func() { commonconfig.UnsetValue("db.enable") })
+	str := func(s string) sql.NullString { return sql.NullString{String: s, Valid: s != ""} }
+	rows := []*dbclient.WorkloadPod{{PodId: "a", PodUid: str("pod-1")}, {PodId: "b", PodUid: str("pod-2")}, {PodId: "c"}}
+	for _, tt := range []struct {
+		name, user, column string
+		rows               []*dbclient.WorkloadPod
+		want               string
+	}{
+		{"the Pods of the workload", isolatedUser, "", rows, pods},
+		{"the Pods in the record of the workload", isolatedUser, `[{"podId":"a","podUid":"pod-1"},{"podId":"b","podUid":"pod-2"}]`, nil, pods},
+		{"no Pods yet", isolatedUser, "", nil, `{"terms":{"involvedObject.uid.keyword":[]}}`},
+		{"a member with the default role", ptMember, "", rows, ""},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			commonconfig.SetValue("db.enable", "true")
+			f := newIsolatedFixture(t)
+			db := mockdb.NewMockInterface(gomock.NewController(t))
+			db.EXPECT().GetWorkload(gomock.Any(), "train").Return(&dbclient.Workload{WorkloadId: "train", Workspace: ptWorkspace, Cluster: "c1",
+				UserId: str(tt.user), WorkloadUId: str("uid-1"), Pods: str(tt.column)}, nil).AnyTimes()
+			db.EXPECT().ListWorkloadPods(gomock.Any(), "train", "uid-1").Return(tt.rows, nil).AnyTimes()
+			f.h.dbClient = db
+			c := f.ginContext(t, tt.user, http.MethodPost, `{}`)
+			c.Set(common.Name, "train")
+			_, err := f.h.getWorkloadEvent(c)
+			require.NoError(t, err)
+			if tt.want == "" {
+				require.NotContains(t, string(body), "involvedObject.uid")
+			} else {
+				require.Contains(t, string(body), tt.want)
+			}
+		})
+	}
+
+	// Without the database the Pods are in the status of the workload.
+	commonconfig.SetValue("db.enable", "false")
+	f := newIsolatedFixture(t)
+	w := newWorkloadForLog("train", "c1", ptWorkspace)
+	w.Status.Pods = []v1.WorkloadPod{{PodId: "a", PodUid: "pod-1"}, {PodId: "b", PodUid: "pod-2"}}
+	query := &view.ListLogRequest{}
+	require.NoError(t, f.h.limitEvents(f.ginContext(t, isolatedUser, http.MethodPost, `{}`), w, query))
+	require.Contains(t, string(buildSearchBody(query, w.Name)), pods)
 }
 
 // A node is a public resource, but the workloads its answers name are only those of the isolated user. What the node has

@@ -2248,6 +2248,75 @@ func TestProcessWorkloadDispatchPath(t *testing.T) {
 	assert.NilError(t, err)
 }
 
+// TestProcessWorkloadRefusesTheObjectOfAnotherWorkload checks that a workload does not take over an object it finds under
+// its name, or that appears while it is dispatched, unless the label of the object names the workload. The component
+// workloads of a root workload find the label of the root, and an ephemeral runner the name of its scale set.
+func TestProcessWorkloadRefusesTheObjectOfAnotherWorkload(t *testing.T) {
+	for _, tt := range []struct {
+		name, label, root string
+		refused           bool
+	}{
+		{name: "the own object", label: "train-0"},
+		{name: "the object of a component workload", label: "train", root: "train"},
+		{name: "a component of another workload", label: "train", refused: true},
+		{name: "an object of another workload, for a component workload", label: "train-0", root: "train", refused: true},
+		{name: "an object without the label", refused: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			obj := &unstructured.Unstructured{Object: map[string]any{}}
+			obj.SetName("train-0")
+			if tt.label != "" {
+				obj.SetLabels(map[string]string{v1.WorkloadIdLabel: tt.label})
+			}
+			w := &v1.Workload{ObjectMeta: metav1.ObjectMeta{Name: "train-0"}}
+			if tt.root != "" {
+				v1.SetLabel(w, v1.RootWorkloadIdLabel, tt.root)
+			}
+			patches := gomonkey.NewPatches()
+			defer patches.Reset()
+			patches.ApplyFunc(syncer.GetClusterClientSets,
+				func(*commonutils.ObjectManager, string) (*syncer.ClusterClientSets, error) {
+					return monkeyDispatchClientSets(), nil
+				})
+			patches.ApplyFunc(commonworkload.GetResourceTemplate,
+				func(context.Context, ctrlclient.Client, *v1.Workload) (*v1.ResourceTemplate, error) {
+					return &v1.ResourceTemplate{}, nil
+				})
+			patches.ApplyFunc(jobutils.GetObject,
+				func(context.Context, *commonclient.ClientFactory, string, string, schema.GroupVersionKind) (*unstructured.Unstructured, error) {
+					return obj, nil
+				})
+			dispatched := false
+			patches.ApplyPrivateMethod(reflect.TypeOf(&DispatcherReconciler{}), "markAsDispatched",
+				func(_ *DispatcherReconciler, _ context.Context, _ *v1.Workload) error { dispatched = true; return nil })
+			r := &DispatcherReconciler{}
+			_, err := r.processWorkload(context.Background(), w)
+			assert.Equal(t, jobutils.IsUnrecoverableError(err), tt.refused, "%v", err)
+			assert.Equal(t, dispatched, !tt.refused)
+
+			patches.ApplyPrivateMethod(reflect.TypeOf(r), "generateK8sObject",
+				func(_ *DispatcherReconciler, _ context.Context, _ *v1.Workload, _ *syncer.ClusterClientSets) (*unstructured.Unstructured, error) {
+					return obj.DeepCopy(), nil
+				})
+			patches.ApplyFunc(jobutils.CreateObject,
+				func(context.Context, *commonclient.ClientFactory, *unstructured.Unstructured) error {
+					return apierrors.NewAlreadyExists(schema.GroupResource{Resource: "deployments"}, "train-0")
+				})
+			_, err = r.dispatch(context.Background(), w, monkeyDispatchClientSets())
+			assert.Equal(t, jobutils.IsUnrecoverableError(err), tt.refused, "%v", err)
+		})
+	}
+
+	runner := &v1.Workload{ObjectMeta: metav1.ObjectMeta{Name: "runner-1"}}
+	runner.Spec.GroupVersionKind.Kind = common.CICDEphemeralRunnerKind
+	runner.Spec.Env = map[string]string{common.ScaleRunnerSetID: "ci"}
+	for scaleSet, refused := range map[string]bool{"ci": false, "other": true} {
+		obj := &unstructured.Unstructured{Object: map[string]any{}}
+		obj.SetLabels(map[string]string{"actions.github.com/scale-set-name": scaleSet})
+		assert.Equal(t, checkObjectOwner(obj, runner) != nil, refused)
+	}
+}
+
 // TestDispatcherReconcileToProcess drives Reconcile through generateJobPort into
 // processWorkload (patched) for a dispatched, non-TorchFT workload.
 func TestDispatcherReconcileToProcess(t *testing.T) {

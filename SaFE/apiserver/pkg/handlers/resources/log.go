@@ -30,6 +30,7 @@ import (
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/common"
 	commonconfig "github.com/AMD-AIG-AIMA/SAFE/common/pkg/config"
 	dbclient "github.com/AMD-AIG-AIMA/SAFE/common/pkg/database/client"
+	dbutils "github.com/AMD-AIG-AIMA/SAFE/common/pkg/database/utils"
 	commonerrors "github.com/AMD-AIG-AIMA/SAFE/common/pkg/errors"
 	commonsearch "github.com/AMD-AIG-AIMA/SAFE/common/pkg/opensearch"
 	commonutils "github.com/AMD-AIG-AIMA/SAFE/common/pkg/utils"
@@ -203,6 +204,9 @@ func (h *Handler) getWorkloadEvent(c *gin.Context) (interface{}, error) {
 	if err != nil {
 		return nil, err
 	}
+	if err = h.limitEvents(c, workload, query); err != nil {
+		return nil, err
+	}
 	opensearchClient, err := searchClientOf(clusterId, "the workload's events")
 	if err != nil {
 		return nil, err
@@ -215,6 +219,44 @@ func (h *Handler) getWorkloadEvent(c *gin.Context) (interface{}, error) {
 		return nil, logReadError(clusterId, opensearchClient, "the workload's events", err)
 	}
 	return resp, nil
+}
+
+// limitEvents limits the events of a workload, which are found by the start of its id, to those of the Pods recorded for
+// it for a user who reads their own workloads only: the name of an object of another workload can start with the id too.
+func (h *Handler) limitEvents(c *gin.Context, workload *v1.Workload, query *view.ListLogRequest) error {
+	own, err := h.accessController.OwnWorkloadsOnly(c)
+	if err != nil || own == "" {
+		return err
+	}
+	ctx := c.Request.Context()
+	pods := workload.Status.Pods
+	if commonconfig.IsDBEnable() {
+		rows, err := h.dbClient.ListWorkloadPods(ctx, workload.Name, string(workload.UID))
+		if err != nil {
+			return err
+		}
+		if pods = dbclient.WorkloadPodsToV1(rows); len(pods) == 0 {
+			// A workload whose status is not offloaded, such as a sandbox, has its Pods in its record.
+			record, err := h.dbClient.GetWorkload(ctx, workload.Name)
+			if err != nil {
+				return err
+			}
+			if str := dbutils.ParseNullString(record.Pods); str != "" {
+				if err = json.Unmarshal([]byte(str), &pods); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	podUids := make([]string, 0, len(pods))
+	for i := range pods {
+		if pods[i].PodUid != "" {
+			podUids = append(podUids, pods[i].PodUid)
+		}
+	}
+	query.Filters = append(query.Filters, commonsearch.OpenSearchField{
+		"terms": map[string]any{"involvedObject.uid.keyword": podUids}})
+	return nil
 }
 
 // getWorkloadLogContext retrieves contextual logs for a specific workload from OpenSearch.

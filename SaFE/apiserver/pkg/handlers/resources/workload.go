@@ -163,16 +163,6 @@ func (h *Handler) createWorkload(c *gin.Context) (interface{}, error) {
 		}
 	}
 
-	// The logs and events of a workload are found by its id, so a user who reads their own only does not choose it.
-	if req.WorkloadId != "" {
-		own, err := h.accessController.OwnWorkloadsOnly(c)
-		if err != nil {
-			return nil, err
-		}
-		if own != "" {
-			return nil, commonerrors.NewForbidden("the workloadId cannot be chosen: " + authority.ErrOwnWorkloadsOnly)
-		}
-	}
 	mainWorkload, err := h.generateWorkload(ctx, req, body, requestUser)
 	if err != nil {
 		if status, typed := err.(apierrors.APIStatus); typed &&
@@ -196,7 +186,11 @@ func (h *Handler) createWorkload(c *gin.Context) (interface{}, error) {
 		if err = h.authWorkloadAction(c, mainWorkload, v1.CreateVerb, v1.WorkloadKind, requestUser, roles); err != nil {
 			return nil, err
 		}
-		if err = h.checkRecordedWorkloadId(ctx, mainWorkload, requestUser); err != nil {
+		own, err := h.accessController.OwnWorkloadsOnly(c)
+		if err != nil {
+			return nil, err
+		}
+		if err = h.checkRecordedWorkloadId(ctx, mainWorkload, requestUser, own != ""); err != nil {
 			return nil, err
 		}
 	}
@@ -1438,10 +1432,31 @@ func validateWorkloadId(id string) error {
 }
 
 // checkRecordedWorkloadId refuses a chosen id that the database has for a workload of another workspace, or for one the
-// owner of the new workload may not read: the record goes to the new workload, and its logs and events with it.
-func (h *Handler) checkRecordedWorkloadId(ctx context.Context, workload *v1.Workload, requestUser *v1.User) error {
+// owner of the new workload may not read: the record goes to the new workload, and its logs and events with it. With
+// ownOnly, for a user who reads their own workloads only, it refuses an id that any workload has, deleted ones included, or
+// that starts with such an id and a hyphen, as the names of the objects of a workload do, and every id when there are no
+// records.
+func (h *Handler) checkRecordedWorkloadId(ctx context.Context, workload *v1.Workload, requestUser *v1.User, ownOnly bool) error {
 	if !commonconfig.IsDBEnable() {
+		if ownOnly {
+			return commonerrors.NewForbidden("the workloadId cannot be chosen: there is no record of the ids in use")
+		}
 		return nil
+	}
+	if ownOnly {
+		var ids []string
+		for i, r := range workload.Name {
+			if r == '-' {
+				ids = append(ids, workload.Name[:i])
+			}
+		}
+		workloadId := dbclient.GetFieldTag(dbclient.GetWorkloadFieldTags(), "WorkloadId")
+		count, err := h.dbClient.CountWorkloads(ctx, sqrl.Eq{workloadId: append(ids, workload.Name)})
+		if err == nil && count > 0 {
+			err = commonerrors.NewAlreadyExist(fmt.Sprintf(
+				"the workloadId %s is the id of another workload, or starts with one and a hyphen", workload.Name))
+		}
+		return err
 	}
 	recorded, err := h.dbClient.GetWorkload(ctx, workload.Name)
 	if err != nil {
