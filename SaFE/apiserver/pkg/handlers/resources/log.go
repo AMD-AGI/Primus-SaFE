@@ -221,26 +221,14 @@ func (h *Handler) getWorkloadEvent(c *gin.Context) (interface{}, error) {
 	return resp, nil
 }
 
-// limitEvents limits the events of a workload, which are found by the start of its id, to those of its own object and
-// Pods for a user who reads their own workloads only: the name of an object of another workload can start with the id too.
-// An object with the name of a workload that is not dispatched, or that has component objects only, is not its own.
+// limitEvents limits the events of a workload, which are found by the start of its id, to those of the Pods recorded for
+// it for a user who reads their own workloads only: the name of an object of another workload can start with the id too.
 func (h *Handler) limitEvents(c *gin.Context, workload *v1.Workload, query *view.ListLogRequest) error {
 	own, err := h.accessController.OwnWorkloadsOnly(c)
 	if err != nil || own == "" {
 		return err
 	}
 	ctx := c.Request.Context()
-	var should []map[string]any
-	gvk := commonworkload.GetWorkloadGVK(workload)[0]
-	if v1.GetWorkloadDispatchCnt(workload) > 0 && gvk == workload.ToSchemaGVK() {
-		template, err := commonworkload.GetResourceTemplateByGVK(ctx, h.Client, gvk)
-		if err != nil {
-			return err
-		}
-		should = append(should, map[string]any{"bool": map[string]any{"filter": []map[string]any{
-			{"term": map[string]any{"involvedObject.kind.keyword": template.SpecKind()}},
-			{"term": map[string]any{"involvedObject.name.keyword": workload.Name}}}}})
-	}
 	pods := workload.Status.Pods
 	if commonconfig.IsDBEnable() {
 		rows, err := h.dbClient.ListWorkloadPods(ctx, workload.Name, string(workload.UID))
@@ -266,9 +254,8 @@ func (h *Handler) limitEvents(c *gin.Context, workload *v1.Workload, query *view
 			podUids = append(podUids, pods[i].PodUid)
 		}
 	}
-	should = append(should, map[string]any{"terms": map[string]any{"involvedObject.uid.keyword": podUids}})
 	query.Filters = append(query.Filters, commonsearch.OpenSearchField{
-		"bool": map[string]any{"minimum_should_match": 1, "should": should}})
+		"terms": map[string]any{"involvedObject.uid.keyword": podUids}})
 	return nil
 }
 

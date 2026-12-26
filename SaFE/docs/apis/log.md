@@ -119,7 +119,7 @@ Query parameters are the same as above (Get Workload Logs).
 
 ### 4. Get Workload Events
 
-Query aggregated workload events (based on OpenSearch): those of the objects in the workspace whose name starts with the workload ID. An `isolated-user` gets those of the workload's own object and of its present Pods.
+Query aggregated workload events (based on OpenSearch): those of the objects in the workspace whose name starts with the workload ID. An `isolated-user` gets those of the workload's present Pods.
 
 **Endpoint**: `POST /api/v1/workloads/{WorkloadId}/events`
 

@@ -1212,7 +1212,7 @@ func (h *Handler) getAdminWorkload(ctx context.Context, workloadId string) (*v1.
 
 // getWorkloadForAuth retrieves a workload for authorization purposes.
 // Supports both database and etcd backends. From the database it includes the information for
-// auth checks, the times, the conditions and the dispatch count of the workload.
+// auth checks, the times and the conditions of the workload.
 func (h *Handler) getWorkloadForAuth(ctx context.Context, workloadId string) (*v1.Workload, error) {
 	if !commonconfig.IsDBEnable() {
 		return h.getAdminWorkload(ctx, workloadId)
@@ -1223,7 +1223,6 @@ func (h *Handler) getWorkloadForAuth(ctx context.Context, workloadId string) (*v
 	}
 	adminWorkload := generateWorkloadForAuth(workloadId, dbutils.ParseNullString(dbWorkload.UserId), dbWorkload.Workspace, dbWorkload.Cluster)
 	json.Unmarshal([]byte(dbWorkload.GVK), &adminWorkload.Spec.GroupVersionKind)
-	v1.SetLabel(adminWorkload, v1.WorkloadDispatchCntLabel, strconv.Itoa(dbWorkload.DispatchCount))
 	adminWorkload.UID = apitypes.UID(dbutils.ParseNullString(dbWorkload.WorkloadUId))
 	adminWorkload.CreationTimestamp = metav1.NewTime(dbutils.ParseNullTime(dbWorkload.CreationTime))
 	endTime := dbutils.ParseNullTime(dbWorkload.EndTime)
@@ -1434,8 +1433,9 @@ func validateWorkloadId(id string) error {
 
 // checkRecordedWorkloadId refuses a chosen id that the database has for a workload of another workspace, or for one the
 // owner of the new workload may not read: the record goes to the new workload, and its logs and events with it. With
-// ownOnly, for a user who reads their own workloads only, it refuses an id that any workload has, deleted ones included,
-// and every id when there are no records.
+// ownOnly, for a user who reads their own workloads only, it refuses an id that any workload has, deleted ones included, or
+// that starts with such an id and a hyphen, as the names of the objects of a workload do, and every id when there are no
+// records.
 func (h *Handler) checkRecordedWorkloadId(ctx context.Context, workload *v1.Workload, requestUser *v1.User, ownOnly bool) error {
 	if !commonconfig.IsDBEnable() {
 		if ownOnly {
@@ -1443,12 +1443,18 @@ func (h *Handler) checkRecordedWorkloadId(ctx context.Context, workload *v1.Work
 		}
 		return nil
 	}
-	taken := commonerrors.NewAlreadyExist(fmt.Sprintf("the workloadId %s is taken by another workload", workload.Name))
 	if ownOnly {
+		var ids []string
+		for i, r := range workload.Name {
+			if r == '-' {
+				ids = append(ids, workload.Name[:i])
+			}
+		}
 		workloadId := dbclient.GetFieldTag(dbclient.GetWorkloadFieldTags(), "WorkloadId")
-		count, err := h.dbClient.CountWorkloads(ctx, sqrl.Eq{workloadId: workload.Name})
+		count, err := h.dbClient.CountWorkloads(ctx, sqrl.Eq{workloadId: append(ids, workload.Name)})
 		if err == nil && count > 0 {
-			err = taken
+			err = commonerrors.NewAlreadyExist(fmt.Sprintf(
+				"the workloadId %s is the id of another workload, or starts with one and a hyphen", workload.Name))
 		}
 		return err
 	}
@@ -1459,6 +1465,7 @@ func (h *Handler) checkRecordedWorkloadId(ctx context.Context, workload *v1.Work
 		}
 		return err
 	}
+	taken := commonerrors.NewAlreadyExist(fmt.Sprintf("the workloadId %s is taken by another workload", workload.Name))
 	if recorded.Workspace != workload.Spec.Workspace {
 		return taken
 	}
