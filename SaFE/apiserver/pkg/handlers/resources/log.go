@@ -203,6 +203,9 @@ func (h *Handler) getWorkloadEvent(c *gin.Context) (interface{}, error) {
 	if err != nil {
 		return nil, err
 	}
+	if err = h.limitEvents(c, workload, query); err != nil {
+		return nil, err
+	}
 	opensearchClient, err := searchClientOf(clusterId, "the workload's events")
 	if err != nil {
 		return nil, err
@@ -215,6 +218,44 @@ func (h *Handler) getWorkloadEvent(c *gin.Context) (interface{}, error) {
 		return nil, logReadError(clusterId, opensearchClient, "the workload's events", err)
 	}
 	return resp, nil
+}
+
+// limitEvents limits the events of a workload, which are found by the start of its id, to those of its own object and
+// Pods for a user who reads their own workloads only: the name of an object of another workload can start with the id too.
+func (h *Handler) limitEvents(c *gin.Context, workload *v1.Workload, query *view.ListLogRequest) error {
+	own, err := h.accessController.OwnWorkloadsOnly(c)
+	if err != nil || own == "" {
+		return err
+	}
+	ctx := c.Request.Context()
+	var kinds []string
+	for _, gvk := range commonworkload.GetWorkloadGVK(workload) {
+		template, err := commonworkload.GetResourceTemplateByGVK(ctx, h.Client, gvk)
+		if err != nil {
+			return err
+		}
+		kinds = append(kinds, template.SpecKind())
+	}
+	pods := workload.Status.Pods
+	if commonconfig.IsDBEnable() {
+		rows, err := h.dbClient.ListWorkloadPods(ctx, workload.Name, string(workload.UID))
+		if err != nil {
+			return err
+		}
+		pods = dbclient.WorkloadPodsToV1(rows)
+	}
+	podNames := make([]string, 0, len(pods))
+	for i := range pods {
+		podNames = append(podNames, pods[i].PodId)
+	}
+	objects := func(kinds, names []string) map[string]any {
+		return map[string]any{"bool": map[string]any{"filter": []map[string]any{
+			{"terms": map[string]any{"involvedObject.kind.keyword": kinds}},
+			{"terms": map[string]any{"involvedObject.name.keyword": names}}}}}
+	}
+	query.Filters = append(query.Filters, commonsearch.OpenSearchField{"bool": map[string]any{"minimum_should_match": 1,
+		"should": []map[string]any{objects(kinds, []string{workload.Name}), objects([]string{common.PodKind}, podNames)}}})
+	return nil
 }
 
 // getWorkloadLogContext retrieves contextual logs for a specific workload from OpenSearch.

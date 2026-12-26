@@ -1433,17 +1433,21 @@ func validateWorkloadId(id string) error {
 
 // checkRecordedWorkloadId refuses a chosen id that the database has for a workload of another workspace, or for one the
 // owner of the new workload may not read: the record goes to the new workload, and its logs and events with it. With
-// ownOnly, for a user who reads their own workloads only, it refuses an id that any workload has or starts with, deleted
-// ones included: the events of a workload are found by the start of its id.
+// ownOnly, for a user who reads their own workloads only, it refuses an id that any workload has, deleted ones included,
+// and every id when there are no records.
 func (h *Handler) checkRecordedWorkloadId(ctx context.Context, workload *v1.Workload, requestUser *v1.User, ownOnly bool) error {
 	if !commonconfig.IsDBEnable() {
+		if ownOnly {
+			return commonerrors.NewForbidden("the workloadId cannot be chosen: there is no record of the ids in use")
+		}
 		return nil
 	}
+	taken := commonerrors.NewAlreadyExist(fmt.Sprintf("the workloadId %s is taken by another workload", workload.Name))
 	if ownOnly {
 		workloadId := dbclient.GetFieldTag(dbclient.GetWorkloadFieldTags(), "WorkloadId")
-		count, err := h.dbClient.CountWorkloads(ctx, sqrl.Like{workloadId: workload.Name + "%"})
+		count, err := h.dbClient.CountWorkloads(ctx, sqrl.Eq{workloadId: workload.Name})
 		if err == nil && count > 0 {
-			err = commonerrors.NewAlreadyExist(fmt.Sprintf("the workloadId %s is, or is the start of, the id of another workload", workload.Name))
+			err = taken
 		}
 		return err
 	}
@@ -1454,7 +1458,6 @@ func (h *Handler) checkRecordedWorkloadId(ctx context.Context, workload *v1.Work
 		}
 		return err
 	}
-	taken := commonerrors.NewAlreadyExist(fmt.Sprintf("the workloadId %s is taken by another workload", workload.Name))
 	if recorded.Workspace != workload.Spec.Workspace {
 		return taken
 	}
