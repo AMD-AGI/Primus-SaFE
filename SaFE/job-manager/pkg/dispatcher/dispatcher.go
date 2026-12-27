@@ -370,6 +370,9 @@ func (r *DispatcherReconciler) processWorkload(ctx context.Context, adminWorkloa
 		klog.Infof("the workload is dispatched, name: %s, dispatch count: %d, max retry: %d",
 			adminWorkload.Name, v1.GetWorkloadDispatchCnt(adminWorkload), adminWorkload.Spec.MaxRetry)
 	} else {
+		if err = checkObjectOwner(obj, adminWorkload); err != nil {
+			return ctrlruntime.Result{}, err
+		}
 		if err = r.markAsDispatched(ctx, adminWorkload); err != nil {
 			return ctrlruntime.Result{}, err
 		}
@@ -430,7 +433,18 @@ func (r *DispatcherReconciler) dispatch(ctx context.Context,
 			"name", adminWorkload.Name, "gvk", adminWorkload.Spec.GroupVersionKind)
 		return ctrlruntime.Result{}, err
 	}
-	if err = jobutils.CreateObject(ctx, clientSets.ClientFactory(), k8sObject); err != nil {
+	if err = jobutils.CreateObject(ctx, clientSets.ClientFactory(), k8sObject); apierrors.IsAlreadyExists(err) {
+		// The object was created after processWorkload looked for it.
+		k8sObject, err = jobutils.GetObject(ctx, clientSets.ClientFactory(),
+			k8sObject.GetName(), k8sObject.GetNamespace(), k8sObject.GroupVersionKind())
+		if apierrors.IsNotFound(err) {
+			return ctrlruntime.Result{RequeueAfter: time.Second}, nil
+		}
+		if err == nil {
+			err = checkObjectOwner(k8sObject, adminWorkload)
+		}
+	}
+	if err != nil {
 		return ctrlruntime.Result{}, err
 	}
 	if result, err := r.createService(ctx, adminWorkload, clientSets, k8sObject); err != nil || result.RequeueAfter > 0 {
@@ -1771,6 +1785,24 @@ func atomBootstrapPort(workload *v1.Workload) (int, bool) {
 		return 0, false
 	}
 	return port, true
+}
+
+// runnerScaleSetLabel names the scale set of an ephemeral runner. The runner controller writes it.
+const runnerScaleSetLabel = "actions.github.com/scale-set-name"
+
+// checkObjectOwner refuses the object found under the name of the workload unless its label names the workload, or the
+// root workload of a component. An ephemeral runner that the runner controller created belongs to the workload when it is
+// of the same scale set.
+func checkObjectOwner(obj *unstructured.Unstructured, workload *v1.Workload) error {
+	if v1.GetWorkloadId(obj) == getRootWorkloadId(workload) {
+		return nil
+	}
+	if scaleSet := obj.GetLabels()[runnerScaleSetLabel]; commonworkload.IsCICDEphemeralRunner(workload) &&
+		scaleSet != "" && scaleSet == workload.GetEnv(common.ScaleRunnerSetID) {
+		return nil
+	}
+	return commonerrors.NewInternalError(fmt.Sprintf("the name %s is taken by a %s that is not of this workload",
+		obj.GetName(), obj.GetKind()))
 }
 
 // checkK8sServiceOwner verifies that the workload owns the data-plane Service.

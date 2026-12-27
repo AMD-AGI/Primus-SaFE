@@ -5,7 +5,11 @@
 
 package cicdlog
 
-import "time"
+import (
+	"time"
+
+	commonsearch "github.com/AMD-AIG-AIMA/SAFE/common/pkg/opensearch"
+)
 
 type ListLogInput struct {
 	Since         string   `json:"since,omitempty"`
@@ -25,6 +29,8 @@ type Query struct {
 	UntilTime     time.Time
 	TermFilters   map[string]string
 	PrefixFilters map[string]string
+	// Filters are further clauses that a document has to match.
+	Filters       []commonsearch.OpenSearchField
 	UseK8sLabel   bool
 	DisableOutput bool
 }
