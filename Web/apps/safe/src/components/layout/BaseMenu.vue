@@ -2,7 +2,9 @@
   <aside class="h-full flex flex-col" style="border-right: 1px solid var(--el-menu-border-color)">
     <!-- Title -->
     <div class="flex items-center justify-between mt-8 mb-4 px-4">
-      <img class="app-logo" :src="isDark ? '/logo_w.png' : '/logo_b.png'" alt="Primus SaFE" />
+      <router-link to="/home" title="Homepage" class="logo-link flex">
+        <img class="app-logo" :src="isDark ? '/logo_w.png' : '/logo_b.png'" alt="Primus SaFE" />
+      </router-link>
       <button
         class="theme-toggle"
         :title="isDark ? 'Switch to light mode' : 'Switch to dark mode'"
@@ -13,8 +15,11 @@
         </el-icon>
       </button>
     </div>
-    <div v-if="hasAdminView" class="view-switch px-5 pb-2">
-      <el-segmented :model-value="view" :options="viewOptions" block @change="switchView" />
+    <div v-if="shownView === 'admin'" class="admin-header px-4 pb-2">
+      <button type="button" class="theme-toggle" title="Back to console" @click="openView('user')">
+        <el-icon :size="16"><Back /></el-icon>
+      </button>
+      <span class="admin-header__title">Admin console</span>
     </div>
     <!-- Search (pinned above the scroll area) -->
     <div class="menu-search px-5 pt-1 pb-2">
@@ -84,6 +89,14 @@
       </div>
     </div>
 
+    <div v-if="hasAdminView && shownView === 'user'" class="px-2 pb-2">
+      <button type="button" class="admin-entry" @click="openView('admin')">
+        <el-icon :size="16"><Setting /></el-icon>
+        <span>Admin console</span>
+        <el-icon class="admin-entry__arrow" :size="14"><ArrowRight /></el-icon>
+      </button>
+    </div>
+
     <!-- User info section -->
     <div
       class="user-footer px-2 py-3 border-t border-[var(--el-border-color)] bg-[var(--safe-bg)] z-10"
@@ -94,11 +107,11 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, ref, watch } from 'vue'
+import { computed, nextTick, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import WorkspaceSelect from '../Base/WorkspaceSelect.vue'
 import UserInfo from '../Base/UserInfo.vue'
-import { Search, Sunny, Moon } from '@element-plus/icons-vue'
+import { ArrowRight, Back, Moon, Search, Setting, Sunny } from '@element-plus/icons-vue'
 
 import { toggleDark } from '@/composables'
 import MenuItem from './MenuItem.vue'
@@ -126,25 +139,28 @@ const { hasAdminView, menu } = useConsoleMenu()
 
 // Not stored: a visit starts in the User view unless the page it opens is in the Admin view.
 const view = ref<ConsoleView>('user')
+const shownView = computed<ConsoleView>(() => (hasAdminView.value ? view.value : 'user'))
+const shownSections = computed<MenuSection[]>(() => menu.value[shownView.value])
+
+// The page each view showed last in this visit, which moving back to the view opens again.
+const lastPage = reactive<Partial<Record<ConsoleView, string>>>({})
 watch(
-  [activeMenu, menu],
-  ([path, current]) => {
+  [() => route.fullPath, activeMenu, menu],
+  ([fullPath, path, current]) => {
     view.value = viewOfPage(path, view.value, current)
+    lastPage[shownView.value] = fullPath
   },
   { immediate: true },
 )
-const viewOptions: { label: string; value: ConsoleView }[] = [
-  { label: 'User', value: 'user' },
-  { label: 'Admin', value: 'admin' },
-]
-// The view changes when the landing page opens, so a navigation that is refused leaves it as it was.
-const switchView = (target: ConsoleView) => {
-  const landing = landingPage(target, menu.value)
-  if (landing) router.push(landing)
+// A page that neither view lists, such as a detail page, keeps the view it opens in, so the view
+// changes before the page opens, and changes back if the navigation is refused.
+const openView = async (target: ConsoleView) => {
+  const page = lastPage[target] ?? landingPage(target, menu.value)
+  if (!page) return
+  const from = view.value
+  view.value = target
+  if (page !== route.fullPath && (await router.push(page))) view.value = from
 }
-
-const shownView = computed<ConsoleView>(() => (hasAdminView.value ? view.value : 'user'))
-const shownSections = computed<MenuSection[]>(() => menu.value[shownView.value])
 
 // Workload type groups: only the one holding the current page stays open.
 const WORKLOADS = 'workloads'
@@ -354,6 +370,52 @@ const goResult = (path: string) => {
 .theme-toggle:hover {
   background: color-mix(in srgb, var(--el-text-color-secondary) 10%, transparent);
   color: var(--safe-primary);
+}
+
+/* The logo leads to the Homepage without the padding and hover colour of a text link. */
+.logo-link,
+.logo-link:hover {
+  padding: 0;
+  background: transparent;
+}
+
+/* The Admin console names itself in the style of the section labels below it. */
+.admin-header {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.admin-header__title {
+  color: var(--safe-primary);
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
+/* The way into the Admin console sits below the menu, shaped like its entries. */
+.admin-entry {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  height: 40px;
+  padding: 0 12px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--el-menu-text-color);
+  font-size: 14px;
+  cursor: pointer;
+}
+.admin-entry:hover {
+  background: color-mix(in srgb, var(--safe-primary) 8%, transparent);
+  color: var(--safe-primary);
+}
+.admin-entry__arrow {
+  margin-left: auto;
+  color: var(--el-text-color-secondary);
 }
 </style>
 <style>

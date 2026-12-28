@@ -52,8 +52,8 @@ export function viewOfPage(menuPath: string, current: ConsoleView, menu: Console
   return lists(menu[other], menuPath) ? other : current
 }
 
-// Switching to a view opens the first of its landing pages the person's menu lists; a workspace
-// admin cannot open /clusters.
+// A view first opened in a visit shows the first of its landing pages the person's menu lists; a
+// workspace admin cannot open /clusters.
 const LANDING_PAGES: Record<ConsoleView, string[]> = {
   user: ['/home'],
   admin: ['/clusters', '/workspace'],
