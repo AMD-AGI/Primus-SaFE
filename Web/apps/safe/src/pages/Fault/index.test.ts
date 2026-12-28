@@ -4,6 +4,7 @@ import { flushPromises, mount } from '@vue/test-utils'
 import ElementPlus, { ElPagination, ElTable } from 'element-plus'
 import ResetIcon from '@/components/icons/ResetIcon.vue'
 import { getFault, getFaultsList } from '@/services'
+import { faultRoute } from './faultView'
 import FaultsPage from './index.vue'
 
 const route = { query: {} as Record<string, string> }
@@ -57,9 +58,9 @@ it('sends the header filters to the interface', async () => {
   wrapper.unmount()
 })
 
-// A link to one fault opens the page with its detail.
+// The alert detail and the deliveries link here with faultRoute; the page must open what it names.
 it('opens the fault a link names', async () => {
-  route.query = { faultId: 'f-1' }
+  route.query = (faultRoute('f-1') as { query: Record<string, string> }).query
   vi.mocked(getFault).mockResolvedValue({
     id: 'f-1',
     nodeId: 'gpu0001',

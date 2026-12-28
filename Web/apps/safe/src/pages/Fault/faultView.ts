@@ -1,4 +1,11 @@
+import type { RouteLocationRaw } from 'vue-router'
 import type { FaultsData, FaultState, NotIsolatedReason } from '@/services'
+
+/** The Faults page with one fault's detail open. */
+export const faultRoute = (id: string): RouteLocationRaw => ({
+  path: '/fault',
+  query: { faultId: id },
+})
 
 export const FAULT_STATES: FaultState[] = ['Open', 'Recovering', 'Resolved', 'Closed']
 export const STATE_FILTERS = FAULT_STATES.map((value) => ({ text: value, value }))

@@ -26,7 +26,7 @@
           Alert
           <div class="fs-body safe-muted">{{ row.state }}</div>
         </template>
-        <template v-else>Test</template>
+        <template v-else>{{ KIND_LABEL[row.kind as DeliveryKind] }}</template>
       </template>
     </el-table-column>
     <el-table-column
@@ -80,7 +80,12 @@
 
 <script setup lang="ts">
 import { computed } from 'vue'
-import type { DeliveryItem, DeliveryQuery, DeliveryStatus } from '@/services/alert/type'
+import type {
+  DeliveryItem,
+  DeliveryKind,
+  DeliveryQuery,
+  DeliveryStatus,
+} from '@/services/alert/type'
 import { formatTimeStr } from '@/utils'
 import { DELIVERY_STATUS_TAG } from '../alertView'
 
@@ -91,9 +96,11 @@ const props = defineProps<{
 }>()
 
 const channelFilters = computed(() => props.channels?.map((value) => ({ text: value, value })))
-const kindFilters = [
-  { text: 'Alert', value: 'alert' },
-  { text: 'Test', value: 'test' },
-]
+const KIND_LABEL: Record<DeliveryKind, string> = {
+  alert: 'Alert',
+  test: 'Test',
+  fault: 'Isolation limit',
+}
+const kindFilters = Object.entries(KIND_LABEL).map(([value, text]) => ({ text, value }))
 const statusFilters = Object.keys(DELIVERY_STATUS_TAG).map((value) => ({ text: value, value }))
 </script>

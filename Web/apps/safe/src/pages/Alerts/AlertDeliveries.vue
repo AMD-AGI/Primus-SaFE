@@ -33,6 +33,9 @@
           >
             {{ row.alertId }}
           </el-link>
+          <el-link v-else-if="row.faultId" v-route="faultRoute(row.faultId)" type="primary">
+            Open the fault
+          </el-link>
           <span v-else>-</span>
         </template>
       </el-table-column>
@@ -43,6 +46,7 @@
 <script lang="ts" setup>
 import { onMounted, reactive, ref } from 'vue'
 import { Refresh } from '@element-plus/icons-vue'
+import { faultRoute } from '@/pages/Fault/faultView'
 import { listChannels, listDeliveries } from '@/services/alert'
 import type {
   DeliveryItem,

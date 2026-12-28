@@ -53,6 +53,12 @@
               {{ alert.rule }}
             </el-link>
           </el-descriptions-item>
+          <el-descriptions-item v-if="alert.fault" label="Fault">
+            <el-tag :type="FAULT_STATE_TAG[alert.fault.state]" size="small">
+              {{ alert.fault.state }}
+            </el-tag>
+            <el-link class="ml-2" type="primary" v-route="faultRoute(alert.fault.id)">Open</el-link>
+          </el-descriptions-item>
           <el-descriptions-item label="Started">{{
             formatTimeStr(alert.startsAt)
           }}</el-descriptions-item>
@@ -128,6 +134,7 @@ import { computed, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { MuteNotification, Refresh } from '@element-plus/icons-vue'
 import DataPlaneUnavailable from '@/components/Base/DataPlaneUnavailable.vue'
+import { STATE_TAG as FAULT_STATE_TAG, faultRoute } from '@/pages/Fault/faultView'
 import { getAlert } from '@/services/alert'
 import type { AlertDetail, AlertSeverity } from '@/services/alert/type'
 import { useUserStore } from '@/stores/user'
