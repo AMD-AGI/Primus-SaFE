@@ -1,12 +1,12 @@
 import { fileURLToPath, URL } from 'node:url'
 
-import { defineConfig, loadEnv } from 'vite'
+import { defineConfig, loadEnv, type HttpProxy } from 'vite'
 import vue from '@vitejs/plugin-vue'
 import vueDevTools from 'vite-plugin-vue-devtools'
 import UnoCSS from 'unocss/vite'
 
 // https://vite.dev/config/
-export default defineConfig(({ mode }) => {
+export default defineConfig(({ command, mode }) => {
   // Load all env vars (including non-VITE_ prefixed) for proxy config
   const env = loadEnv(mode, './', '')
 
@@ -20,6 +20,26 @@ export default defineConfig(({ mode }) => {
   const WS_TARGET = env.PROXY_WS_TARGET || API_TARGET.replace(/^http/, 'ws')
   const DEV_DOMAIN = env.PROXY_DEV_DOMAIN || 'localhost'
   const ALLOWED_DEV_HOSTS = Array.from(new Set([DEV_DOMAIN, 'app.safe-primus.ai']))
+
+  // A sign-in does not complete on this dev server: the identity provider sends its code back to
+  // the deployment's own address only. With PROXY_SAFE_API_KEY=ak-... in .env.local, the proxy
+  // signs the console's requests in with that key instead, so /users/self answers as its owner.
+  // The server listens on 0.0.0.0, so only same-origin requests from this machine are signed:
+  // neither another machine nor a page of another site open in the browser can borrow the key.
+  const SAFE_API_KEY = command === 'serve' ? env.PROXY_SAFE_API_KEY || '' : ''
+  const LOOPBACK = new Set(['127.0.0.1', '::1', '::ffff:127.0.0.1'])
+  const signInWithApiKey = (proxy: HttpProxy.Server) => {
+    if (!SAFE_API_KEY) return
+    proxy.on('proxyReq', (outgoing, request) => {
+      const { host, origin, authorization } = request.headers
+      if (authorization || !LOOPBACK.has(request.socket.remoteAddress ?? '')) return
+      if (request.headers['sec-fetch-site'] !== 'same-origin') return
+      if (origin && origin !== `http://${host}`) return
+      outgoing.setHeader('Authorization', `Bearer ${SAFE_API_KEY}`)
+    })
+  }
+  if (SAFE_API_KEY)
+    console.log('[proxy] requests from this machine are signed in with PROXY_SAFE_API_KEY')
 
   return {
     // Set envDir to current directory so Vite reads .env files from apps/safe/
@@ -46,6 +66,7 @@ export default defineConfig(({ mode }) => {
           rewrite: (p) => (p.startsWith('/api/v1/') ? p : p.replace(/^\/api/, '/api/v1')),
           cookieDomainRewrite: { '*': DEV_DOMAIN },
           configure(proxy) {
+            signInWithApiKey(proxy)
             proxy.on('proxyRes', (proxyRes, req, res) => {
               const setCookie = proxyRes.headers['set-cookie']
               if (setCookie) {
@@ -67,16 +88,19 @@ export default defineConfig(({ mode }) => {
           changeOrigin: true,
           secure: false,
           rewrite: (p) => (p.startsWith('/lens/v1') ? p : p.replace(/^\/lens(\/)?/, '/lens/v1$1')),
+          configure: signInWithApiKey,
         },
         '/root-cause': {
           target: BACKEND_TARGET,
           changeOrigin: true,
           secure: false,
+          configure: signInWithApiKey,
         },
         '/identity': {
           target: IDENTITY_TARGET,
           changeOrigin: true,
           secure: false,
+          configure: signInWithApiKey,
         },
         '/ws': {
           target: WS_TARGET,
@@ -90,6 +114,7 @@ export default defineConfig(({ mode }) => {
           timeout: 300000,
           cookieDomainRewrite: { '*': DEV_DOMAIN },
           configure(proxy) {
+            signInWithApiKey(proxy)
             proxy.on('proxyRes', (proxyRes) => {
               const setCookie = proxyRes.headers['set-cookie']
               if (setCookie) {
