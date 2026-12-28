@@ -64,50 +64,103 @@
       v-loading="loading"
       :element-loading-text="$loadingText"
       @sort-change="onSortChange"
+      @filter-change="onFilterChange"
       :span-method="objectSpanMethod"
       :default-sort="{ prop: 'nodeId', order: 'descending' }"
       :sort-orders="['descending', 'ascending']"
     >
-      <el-table-column
-        prop="nodeId"
-        label="Node ID"
-        min-width="100"
-        :fixed="true"
-        sortable="custom"
-      >
+      <el-table-column prop="nodeId" label="Node" width="320" fixed="left" sortable="custom">
         <template #default="{ row }">
-          {{ row.nodeId || '-' }}
+          <el-link v-if="row.nodeId" type="primary" @click="router.push(nodeRoute(row.nodeId))">
+            {{ row.nodeId }}
+          </el-link>
+          <template v-else>-</template>
         </template>
       </el-table-column>
-      <el-table-column prop="id" label="ID" min-width="120" :fixed="true" />
-      <el-table-column prop="monitorId" label="Error ID" min-width="120" :fixed="true">
+      <el-table-column prop="monitorId" label="Error ID" min-width="200">
         <template #default="{ row }">
-          <div class="flex items-center">
-            {{ row.monitorId || '-' }}
-            <el-tooltip :content="row.message || '-'">
-              <el-icon class="color-[var(--safe-primary)] ml-1 cursor-pointer"><Warning /></el-icon>
-            </el-tooltip>
+          <el-link type="primary" @click="openFault(row.id)">{{ row.monitorId || row.id }}</el-link>
+          <el-tooltip
+            :disabled="!row.message"
+            :content="row.message"
+            placement="top-start"
+            popper-class="max-w-120 whitespace-pre-wrap leading-normal"
+          >
+            <div class="truncate cursor-default text-[12px] text-[var(--el-text-color-secondary)]">
+              {{ row.message }}
+            </div>
+          </el-tooltip>
+        </template>
+      </el-table-column>
+      <el-table-column
+        label="Source"
+        width="130"
+        column-key="source"
+        :filters="SOURCE_FILTERS"
+        :filtered-value="headerFilters.source"
+        :filter-multiple="false"
+      >
+        <template #default="{ row }">
+          <template v-if="row.source === 'alert'">
+            <el-link type="primary" @click="openRuleAlerts(row.rule)">{{ row.rule }}</el-link>
+            <span class="ml-1 text-[12px] text-[var(--el-text-color-secondary)]">
+              {{ row.alertCount }} alerts
+            </span>
+          </template>
+          <template v-else-if="row.source === 'condition'">Node check</template>
+          <template v-else>-</template>
+        </template>
+      </el-table-column>
+      <el-table-column
+        label="Severity"
+        width="105"
+        column-key="severity"
+        :filters="SEVERITY_FILTERS"
+        :filtered-value="headerFilters.severity"
+      >
+        <template #default="{ row }">
+          <el-tag
+            v-if="row.severity"
+            :type="SEVERITY_TAG[row.severity as AlertSeverity] ?? 'info'"
+            size="small"
+          >
+            {{ row.severity }}
+          </el-tag>
+          <template v-else>-</template>
+        </template>
+      </el-table-column>
+      <el-table-column
+        label="State"
+        width="115"
+        column-key="state"
+        :filters="STATE_FILTERS"
+        :filtered-value="headerFilters.state"
+      >
+        <template #default="{ row }">
+          <el-tag v-if="row.state" :type="STATE_TAG[row.state as FaultState]" size="small">
+            {{ row.state }}
+          </el-tag>
+          <template v-else>-</template>
+        </template>
+      </el-table-column>
+      <el-table-column label="Isolated" width="135">
+        <template #default="{ row }">
+          <el-tag v-if="isolationOf(row)?.needsAdmin" type="danger" effect="dark" size="small">
+            {{ isolationOf(row)?.text }}
+          </el-tag>
+          <template v-else>{{ isolationOf(row)?.text ?? '-' }}</template>
+        </template>
+      </el-table-column>
+      <el-table-column label="Created / Deleted" width="170">
+        <template #default="{ row }">
+          <div>{{ formatTimeStr(row.creationTime) }}</div>
+          <div v-if="row.deletionTime" class="text-[12px] text-[var(--el-text-color-secondary)]">
+            {{ formatTimeStr(row.deletionTime) }}
           </div>
         </template>
       </el-table-column>
 
-      <el-table-column prop="action" label="Action" min-width="120" show-overflow-tooltip>
-        <template #default="{ row }">
-          {{ row.action || '-' }}
-        </template>
-      </el-table-column>
-      <el-table-column prop="creationTime" label="Creation Time" min-width="180">
-        <template #default="{ row }">
-          {{ formatTimeStr(row.creationTime) }}
-        </template>
-      </el-table-column>
-      <el-table-column prop="deletionTime" label="Deletion Time" min-width="180">
-        <template #default="{ row }">
-          {{ formatTimeStr(row.deletionTime) }}
-        </template>
-      </el-table-column>
-
-      <el-table-column label="Actions" width="120" fixed="right">
+      <el-table-column label="Actions" width="110" fixed="right">
         <template #default="{ row }">
           <el-tooltip content="Delete" placement="top">
             <el-button
@@ -118,14 +171,14 @@
               @click="onDelete(row.id)"
             />
           </el-tooltip>
-          <el-tooltip :content="!!row.deletionTime ? 'Has been stopped' : 'Stop'" placement="top">
+          <el-tooltip :content="canStop(row) ? 'Stop' : 'Has ended'" placement="top">
             <el-button
               circle
               size="default"
               class="btn-warning-plain"
               :icon="Close"
               @click="onStop(row.id)"
-              :disabled="!!row.deletionTime"
+              :disabled="!canStop(row)"
             />
           </el-tooltip>
         </template>
@@ -142,20 +195,52 @@
       :page-sizes="[10, 20, 50, 100]"
     />
   </el-card>
+
+  <FaultDrawer
+    ref="drawerRef"
+    v-model="drawer.visible"
+    :fault-id="drawer.id"
+    @stop="onStop"
+    @closed="onDrawerClosed"
+  />
 </template>
 <script lang="ts" setup>
 import { ref, reactive, onMounted, h, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import { useClusterStore } from '@/stores/cluster'
-import { Search, Refresh, Delete, Close, Warning } from '@element-plus/icons-vue'
+import { Search, Refresh, Delete, Close } from '@element-plus/icons-vue'
 import ResetIcon from '@/components/icons/ResetIcon.vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { getFaultsList, type FaultsData, deleteFault, stopFault } from '@/services'
+import {
+  getFaultsList,
+  type FaultSource,
+  type FaultState,
+  type FaultsData,
+  deleteFault,
+  stopFault,
+} from '@/services'
+import type { AlertSeverity } from '@/services/alert/type'
 import { formatTimeStr } from '@/utils'
 import type { TableInstance, TableProps } from 'element-plus'
+import { SEVERITY_FILTERS, SEVERITY_TAG, nodeRoute } from '@/pages/Alerts/alertView'
+import FaultDrawer from './FaultDrawer.vue'
+import { SOURCE_FILTERS, STATE_FILTERS, STATE_TAG, canStop, isolationOf } from './faultView'
 
 const tableRef = ref<TableInstance>()
+const drawerRef = ref<InstanceType<typeof FaultDrawer>>()
 
+const route = useRoute()
+const router = useRouter()
 const clusterStore = useClusterStore()
+
+/** The filters in the table headers; each column holds its selected values. */
+const headerFilters = reactive<{ source: string[]; severity: string[]; state: string[] }>({
+  source: [],
+  severity: [],
+  state: [],
+})
+
+const drawer = reactive({ visible: false, id: '' })
 
 const initialSearchParams = {
   nodeId: '',
@@ -215,6 +300,9 @@ const onSearch = async ({ resetPage }: { resetPage: boolean }) => {
       sortBy: sortState.sortBy,
       order: sortState.order,
       ...searchParams,
+      source: (headerFilters.source[0] as FaultSource | undefined) || undefined,
+      severity: headerFilters.severity.join(',') || undefined,
+      state: headerFilters.state.join(',') || undefined,
     })
     tableData.value = res?.items || []
     pagination.total = res?.totalCount || 0
@@ -227,8 +315,26 @@ const onSearch = async ({ resetPage }: { resetPage: boolean }) => {
 
 const resetFilters = () => {
   Object.assign(searchParams, initialSearchParams)
+  Object.assign(headerFilters, { source: [], severity: [], state: [] })
+  tableRef.value?.clearFilter()
   onSearch({ resetPage: true })
 }
+
+const onFilterChange = (filters: Partial<Record<keyof typeof headerFilters, string[]>>) => {
+  Object.assign(headerFilters, filters)
+  onSearch({ resetPage: true })
+}
+
+const openFault = (id: string) => Object.assign(drawer, { visible: true, id })
+
+/** A link may open the page on one fault; closing it leaves the list's own address. */
+const onDrawerClosed = () => {
+  if (!route.query.faultId) return
+  const { faultId: _, ...query } = route.query
+  router.replace({ query })
+}
+
+const openRuleAlerts = (rule: string) => router.push({ path: '/alerts', query: { rule } })
 
 const handlePageChange = (newPage: number) => {
   pagination.page = newPage
@@ -292,12 +398,14 @@ const onStop = (id: string) => {
       message: 'Stop completed',
     })
     onSearch({ resetPage: false })
+    if (drawer.visible && drawer.id === id) drawerRef.value?.load()
   })
 }
 
 onMounted(() => {
   tableRef.value?.sort?.('nodeId', 'descending')
   onSearch({ resetPage: true })
+  if (typeof route.query.faultId === 'string' && route.query.faultId) openFault(route.query.faultId)
 })
 
 defineOptions({
