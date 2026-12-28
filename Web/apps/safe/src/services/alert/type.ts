@@ -1,4 +1,5 @@
 import type { LabelSelector } from '@/services/addon/type'
+import type { FaultState } from '@/services/faults/type'
 
 /** `limit` is 100 by default and at most 500. */
 export interface ListParams {
@@ -106,6 +107,11 @@ export interface AlertDetail extends AlertItem {
   events: AlertEvent[]
   /** At most 50. */
   deliveries: DeliveryItem[]
+  /**
+   * The alert's latest fault, which may have ended. Left out when no fault relates to it, and for
+   * members, who cannot see faults.
+   */
+  fault?: { id: string; state: FaultState }
 }
 
 /** `other` counts every severity but the three, an empty one included. */
@@ -304,11 +310,13 @@ export interface PreviewTemplateResp {
 
 /** `merged`: the alert went out in another alert's notification, named by `mergedInto`. */
 export type DeliveryStatus = 'sent' | 'failed' | 'pending' | 'merged'
-export type DeliveryKind = 'alert' | 'test'
+/** `fault`: a rule's notice that an isolation limit was reached; it has a fault and no alert. */
+export type DeliveryKind = 'alert' | 'test' | 'fault'
 
 export interface DeliveryItem {
   id: string
   alertId: string
+  faultId?: string
   kind: DeliveryKind
   channel: string
   /** E-mail only: the message's recipients, separated by commas. */
