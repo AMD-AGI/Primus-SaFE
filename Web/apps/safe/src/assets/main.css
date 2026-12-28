@@ -317,10 +317,10 @@ $btn-colors: (
 .el-sub-menu__title {
   padding-left: 20px !important;
 }
-.addon-catalog-sub {
+.menu-branch {
   padding-left: 0px !important;
 }
-.addon-catalog-sub .el-menu-item {
+.menu-branch .el-menu-item {
   padding-left: 40px !important;
 }
 

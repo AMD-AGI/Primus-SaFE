@@ -53,7 +53,7 @@ describe('external mode hides the password, registration and role controls', () 
   it('API key management is not hidden: where it goes is decided by apiKeyRouting', () => {
     // The apiserver refuses to issue keys in external mode, so the page creates them at the
     // identity provider's route when the deployment has one, and offers no creation otherwise.
-    expect(source('components/layout/BaseMenu.vue')).toContain('index="/manageapikeys"')
+    expect(source('components/layout/consoleMenu.ts')).toContain("index: '/manageapikeys'")
     expect(source('pages/Settings/index.vue')).toContain("router.push('/manageapikeys')")
     expect(source('router/index.ts')).toContain("import('@/pages/APIKeys/index.vue')")
     expect(source('stores/user.ts')).toContain('apiKeyRouting: (s) => apiKeyRouting(s.envs)')

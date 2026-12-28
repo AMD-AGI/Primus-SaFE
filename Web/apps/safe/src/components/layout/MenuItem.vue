@@ -10,7 +10,7 @@
         :size="16"
         match="prefix"
       />
-      <el-icon v-else-if="item.elIcon">
+      <el-icon v-else-if="item.elIcon" class="menu-el-icon">
         <component :is="item.elIcon" />
       </el-icon>
       <span>{{ item.name }}</span>
@@ -29,7 +29,7 @@
         :size="16"
         match="prefix"
       />
-      <el-icon v-else-if="item.elIcon">
+      <el-icon v-else-if="item.elIcon" class="menu-el-icon">
         <component :is="item.elIcon" />
       </el-icon>
       {{ item.name }}
@@ -45,7 +45,7 @@
       :size="16"
       match="prefix"
     />
-    <el-icon v-else-if="item.elIcon">
+    <el-icon v-else-if="item.elIcon" class="menu-el-icon">
       <component :is="item.elIcon" />
     </el-icon>
     {{ item.name }}
@@ -53,26 +53,12 @@
 </template>
 
 <script setup lang="ts">
-import { computed, type Component } from 'vue'
+import { computed } from 'vue'
 import MenuItemIcon from '@/components/Base/MenuItemIcon.vue'
-
-interface MenuItem {
-  index: string
-  name: string
-  icon?: {
-    light: string
-    dark: string
-    active: string
-  }
-  elIcon?: Component
-  canAccess?: boolean
-  tooltip?: string
-  dataTour?: string
-  children?: MenuItem[]
-}
+import type { MenuEntry } from './consoleMenu'
 
 const props = defineProps<{
-  item: MenuItem
+  item: MenuEntry
 }>()
 
 // Use computed to ensure reactive updates
@@ -80,3 +66,12 @@ const enabled = computed(() => props.item.canAccess !== false)
 const showTooltip = computed(() => !enabled.value && props.item.tooltip)
 const visibleChildren = computed(() => (props.item.children || []).filter((child) => child.canAccess !== false))
 </script>
+<style scoped>
+/* An Element icon takes the box of the image icons beside it, so the names line up. */
+.el-menu-item > .menu-el-icon,
+.el-sub-menu__title > .menu-el-icon {
+  width: 16px;
+  margin-right: 8px;
+  font-size: 16px;
+}
+</style>
