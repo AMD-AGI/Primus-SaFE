@@ -19,7 +19,18 @@
       <button type="button" class="theme-toggle" title="Back to console" @click="openView('user')">
         <el-icon :size="16"><Back /></el-icon>
       </button>
-      <span class="admin-header__title">Admin console</span>
+      <div class="flex flex-col items-start gap-1">
+        <span class="admin-header__title">Admin console</span>
+        <el-tag
+          v-if="readOnly"
+          size="small"
+          type="info"
+          round
+          title="Your role may look at the platform but not change it"
+        >
+          Read-only
+        </el-tag>
+      </div>
     </div>
     <!-- Search (pinned above the scroll area) -->
     <div class="menu-search px-5 pt-1 pb-2">
@@ -114,6 +125,7 @@ import UserInfo from '../Base/UserInfo.vue'
 import { ArrowRight, Back, Moon, Search, Setting, Sunny } from '@element-plus/icons-vue'
 
 import { toggleDark } from '@/composables'
+import { useUserStore } from '@/stores/user'
 import MenuItem from './MenuItem.vue'
 import { useDark } from '@vueuse/core'
 import {
@@ -136,6 +148,9 @@ const activeMenu = computed(() =>
 )
 
 const { hasAdminView, menu } = useConsoleMenu()
+const userStore = useUserStore()
+// A read-only system admin sees the Admin console with its changes disabled.
+const readOnly = computed(() => userStore.isReadonlyManager && !userStore.isManager)
 
 // Not stored: a visit starts in the User view unless the page it opens is in the Admin view.
 const view = ref<ConsoleView>('user')
