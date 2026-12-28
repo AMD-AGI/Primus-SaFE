@@ -14,7 +14,12 @@
         :key="s.key"
         shadow="never"
         class="stat-card safe-card"
-        :class="[{ 'stat-card--tall': s.key === 'nodes' }, `stat-card--tone-${s.tone}`]"
+        :class="[
+          { 'stat-card--tall stat-card--link': s.key === 'nodes' },
+          `stat-card--tone-${s.tone}`,
+        ]"
+        :title="s.key === 'nodes' ? 'Open the node list' : undefined"
+        @click="s.key === 'nodes' && router.push('/nodes')"
         :style="{
           '--accent': PIE_COLORS[0] || '#47b881',
           '--accent-bad': PIE_COLORS[1] || '#d65f68',
@@ -75,6 +80,54 @@
     </div>
 
     <aside class="home-rail">
+      <el-card
+        v-if="userStore.showGettingStarted"
+        shadow="never"
+        class="rail-card rail-card--compact safe-card"
+      >
+        <div class="rail-header">
+          <h3 class="chart-title">Getting started</h3>
+          <el-button
+            text
+            circle
+            size="small"
+            :icon="Close"
+            title="Close"
+            @click="userStore.dismissGettingStarted()"
+          />
+        </div>
+        <div class="getting-started">
+          <span>A short tour of images, training jobs, authoring and secrets.</span>
+          <el-button type="primary" plain size="small" @click="router.push('/userquickstart')">
+            Start the tour
+          </el-button>
+        </div>
+      </el-card>
+
+      <el-card shadow="never" class="rail-card rail-card--compact safe-card">
+        <div class="rail-header">
+          <h3 class="chart-title">Alerts</h3>
+          <el-link type="primary" class="rail-viewall" @click="router.push('/alerts')">
+            View all<el-icon class="ml-1"><Right /></el-icon>
+          </el-link>
+        </div>
+        <div v-if="firing" class="alert-counts">
+          <template v-if="firingSeverities.length">
+            <el-tag
+              v-for="sev in firingSeverities"
+              :key="sev"
+              :type="sev === 'other' ? 'info' : SEVERITY_TAG[sev]"
+              size="small"
+              class="cursor-pointer"
+              @click="router.push({ path: '/alerts', query: { state: 'firing', severity: sev } })"
+            >
+              {{ firing[sev] }} {{ sev }}
+            </el-tag>
+          </template>
+          <span v-else class="alert-counts__none">No firing alerts</span>
+        </div>
+      </el-card>
+
       <el-card shadow="never" class="rail-card safe-card">
         <div class="rail-header">
           <h3 class="chart-title">
@@ -155,6 +208,7 @@ import {
   Cpu,
   Promotion,
   Notebook,
+  Close,
 } from '@element-plus/icons-vue'
 import { useWorkspaceStore } from '@/stores/workspace'
 import { getWorkspaceDetail } from '@/services/workspace/index'
@@ -165,6 +219,9 @@ import { useRouter } from 'vue-router'
 import type { ScopesKeys } from '@/services/base/type'
 import { byte2Gi } from '@/utils/index'
 import NoWorkspaceNotice from '@/components/Base/NoWorkspaceNotice.vue'
+import { getAlertSummary } from '@/services/alert'
+import type { SeverityCounts } from '@/services/alert/type'
+import { SEVERITY_TAG } from '@/pages/Alerts/alertView'
 import WorkspaceUsageSection from './WorkspaceUsageSection.vue'
 
 const store = useWorkspaceStore()
@@ -172,6 +229,18 @@ const PIE_COLORS = ['#47b881', '#d65f68', '#0d9488'] as const
 
 // ── Right rail: my running / pending workloads ──
 const router = useRouter()
+
+// The alerts firing in the person's workspaces, counted as the Alerts page counts them. A summary
+// that cannot be read leaves the card with its link and no counts.
+const firing = ref<SeverityCounts | null>(null)
+const firingSeverities = computed(() =>
+  (Object.entries(firing.value ?? {}) as [keyof SeverityCounts, number][]).flatMap(([sev, n]) =>
+    n > 0 ? [sev] : [],
+  ),
+)
+getAlertSummary({}, { silentErrors: true })
+  .then((summary) => (firing.value = summary.firing))
+  .catch(() => undefined)
 const userStore = useUserStore()
 // A workload of the list API, with the fields the rail reads.
 type RailWorkload = {
@@ -555,6 +624,25 @@ watch(
 }
 .rail-viewall {
   font-size: calc(12px * var(--scale));
+}
+.getting-started,
+.alert-counts {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  color: var(--el-text-color-secondary);
+  font-size: calc(13px * var(--scale));
+}
+.getting-started {
+  justify-content: space-between;
+}
+.stat-card--link {
+  cursor: pointer;
+}
+/* A card of a line or two keeps its height; My Workloads takes the rest of the rail. */
+.rail-card.rail-card--compact {
+  flex: 0 0 auto;
 }
 .rail-list {
   display: flex;

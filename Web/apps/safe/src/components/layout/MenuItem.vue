@@ -49,6 +49,7 @@
       <component :is="item.elIcon" />
     </el-icon>
     {{ item.name }}
+    <span v-if="count" class="menu-count">{{ count > 99 ? '99+' : count }}</span>
   </el-menu-item>
 </template>
 
@@ -59,6 +60,8 @@ import type { MenuEntry } from './consoleMenu'
 
 const props = defineProps<{
   item: MenuEntry
+  // What waits on the entry's page, such as its open faults.
+  count?: number
 }>()
 
 // Use computed to ensure reactive updates
@@ -73,5 +76,18 @@ const visibleChildren = computed(() => (props.item.children || []).filter((child
   width: 16px;
   margin-right: 8px;
   font-size: 16px;
+}
+
+.menu-count {
+  margin-left: auto;
+  min-width: 20px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--el-color-danger) 16%, transparent);
+  color: var(--el-color-danger);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 18px;
+  text-align: center;
 }
 </style>

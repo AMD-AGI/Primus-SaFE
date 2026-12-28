@@ -32,18 +32,20 @@
         </el-tag>
       </div>
     </div>
-    <!-- Search (pinned above the scroll area) -->
-    <div class="menu-search px-5 pt-1 pb-2">
-      <el-input
-        v-model="searchQuery"
-        clearable
-        placeholder="Search menu"
-        :prefix-icon="Search"
-      />
+    <div class="px-5 pt-1 pb-2">
+      <button type="button" class="search-trigger" @click="searchOpen = true">
+        <el-icon :size="14"><Search /></el-icon>
+        <span>Search</span>
+        <kbd class="search-trigger__key">{{ searchKey }}</kbd>
+      </button>
     </div>
-    <!-- Middle: menu tree + search-results overlay -->
+    <CommandPalette
+      v-model="searchOpen"
+      :pages="searchPages"
+      :suggestions="searchSuggestions"
+      :scope="searchScope"
+    />
     <div class="menu-body flex-1 relative overflow-hidden">
-      <!-- Menu tree stays mounted & displayed so el-menu keeps its layout width -->
       <div class="menu-scroll absolute inset-0 overflow-y-auto">
       <el-menu
         :key="shownView"
@@ -62,7 +64,7 @@
             <WorkspaceSelect />
           </div>
         </el-menu-item-group>
-        <template v-for="section in shownSections" :key="section.index">
+        <template v-for="section in menuSections" :key="section.index">
           <el-sub-menu
             v-if="section.title"
             :index="section.index"
@@ -72,31 +74,23 @@
             <template #title>
               <span class="nav-section-label">{{ section.title }}</span>
             </template>
-            <MenuItem v-for="item in section.items" :key="item.index" :item="item" />
+            <MenuItem
+              v-for="item in section.items"
+              :key="item.index"
+              :item="item"
+              :count="counts[item.index]"
+            />
           </el-sub-menu>
           <template v-else>
-            <MenuItem v-for="item in section.items" :key="item.index" :item="item" />
+            <MenuItem
+              v-for="item in section.items"
+              :key="item.index"
+              :item="item"
+              :count="counts[item.index]"
+            />
           </template>
         </template>
       </el-menu>
-      </div>
-      <!-- Search results overlay (covers the tree while typing) -->
-      <div
-        v-if="isSearching"
-        class="menu-search-results absolute inset-0 overflow-y-auto px-2 py-2"
-      >
-        <button
-          v-for="r in filteredResults"
-          :key="r.path"
-          type="button"
-          class="menu-search-item"
-          :class="{ 'is-active': r.path === route.fullPath }"
-          @click="goResult(r.path)"
-        >
-          <span class="menu-search-item__name">{{ r.name }}</span>
-          <span v-if="r.section" class="menu-search-item__section">{{ r.section }}</span>
-        </button>
-        <div v-if="!filteredResults.length" class="menu-search-empty">No matches</div>
       </div>
     </div>
 
@@ -112,7 +106,7 @@
     <div
       class="user-footer px-2 py-3 border-t border-[var(--el-border-color)] bg-[var(--safe-bg)] z-10"
     >
-      <UserInfo />
+      <UserInfo :pages="account" :counts="counts" />
     </div>
   </aside>
 </template>
@@ -126,16 +120,23 @@ import { ArrowRight, Back, Moon, Search, Setting, Sunny } from '@element-plus/ic
 
 import { toggleDark } from '@/composables'
 import { useUserStore } from '@/stores/user'
+import { useWorkspaceStore } from '@/stores/workspace'
 import MenuItem from './MenuItem.vue'
-import { useDark } from '@vueuse/core'
+import CommandPalette from './CommandPalette.vue'
+import { onKeyStroke, useDark } from '@vueuse/core'
+import { searchablePages } from './globalSearch'
 import {
+  accountPages,
+  inMenu,
   landingPage,
+  leafEntries,
   useConsoleMenu,
   viewOfPage,
   type ConsoleView,
   type MenuEntry,
   type MenuSection,
 } from './consoleMenu'
+import { usePageCounts } from './pageCounts'
 
 const isDark = useDark()
 const route = useRoute()
@@ -156,6 +157,16 @@ const readOnly = computed(() => userStore.isReadonlyManager && !userStore.isMana
 const view = ref<ConsoleView>('user')
 const shownView = computed<ConsoleView>(() => (hasAdminView.value ? view.value : 'user'))
 const shownSections = computed<MenuSection[]>(() => menu.value[shownView.value])
+const menuSections = computed(() => inMenu(shownSections.value))
+const account = computed(() => accountPages(menu.value.user))
+
+// The Admin console counts beside its entries; the user card in either view.
+const counts = usePageCounts(() =>
+  [
+    ...(shownView.value === 'admin' ? menuSections.value.flatMap((s) => leafEntries(s.items)) : []),
+    ...account.value,
+  ].map((entry) => entry.index),
+)
 
 // The page each view showed last in this visit, which moving back to the view opens again.
 const lastPage = reactive<Partial<Record<ConsoleView, string>>>({})
@@ -194,7 +205,7 @@ const activeWorkloadGroup = computed(
 const defaultOpeneds = computed(() =>
   shownView.value === 'admin'
     ? shownSections.value.map((section) => section.index)
-    : [WORKLOADS, 'artifacts', ...(activeWorkloadGroup.value ? [activeWorkloadGroup.value] : [])],
+    : [WORKLOADS, 'resources', ...(activeWorkloadGroup.value ? [activeWorkloadGroup.value] : [])],
 )
 
 const syncOpenWorkloadGroup = async () => {
@@ -219,45 +230,21 @@ const handleMenuOpen = (index: string) => {
 
 watch(() => route.path, syncOpenWorkloadGroup, { immediate: true })
 
-// --- Menu search (real-time filter) over every page in either view ---
-const searchQuery = ref('')
-const isSearching = computed(() => searchQuery.value.trim().length > 0)
-
-interface FlatNavItem {
-  name: string
-  path: string
-  section: string
-}
-
-const flattenNav = (items: MenuEntry[], section: string, parent = ''): FlatNavItem[] =>
-  items.flatMap((item) => {
-    const name = parent ? `${parent} · ${item.name}` : item.name
-    if (item.children?.length) return flattenNav(item.children, section, name)
-    return item.index.startsWith('/') ? [{ name, path: item.index, section }] : []
-  })
-
-const searchIndex = computed<FlatNavItem[]>(() =>
-  [...menu.value.user, ...menu.value.admin].flatMap((section) =>
-    flattenNav(section.items, section.title ?? ''),
-  ),
-)
-
-const filteredResults = computed<FlatNavItem[]>(() => {
-  const q = searchQuery.value.trim().toLowerCase()
-  if (!q) return []
-  const seen = new Set<string>()
-  return searchIndex.value.filter((item) => {
-    if (seen.has(item.path)) return false
-    const hit = item.name.toLowerCase().includes(q) || item.section.toLowerCase().includes(q)
-    if (hit) seen.add(item.path)
-    return hit
-  })
+// One search for the whole console, opened from the sidebar or with Ctrl+K (Cmd+K on a Mac).
+const searchOpen = ref(false)
+const searchKey = /Mac/.test(navigator.userAgent) ? '⌘K' : 'Ctrl K'
+onKeyStroke('k', (event) => {
+  if (!event.ctrlKey && !event.metaKey) return
+  event.preventDefault()
+  searchOpen.value = true
 })
-
-const goResult = (path: string) => {
-  searchQuery.value = ''
-  if (path !== route.fullPath) router.push(path)
-}
+const searchPages = computed(() => searchablePages([menu.value.user, menu.value.admin]))
+const searchSuggestions = computed(() => searchablePages([menuSections.value]))
+const wsStore = useWorkspaceStore()
+const searchScope = computed(() => ({
+  workspaceId: wsStore.currentWorkspaceId,
+  allNodes: userStore.isManager,
+}))
 </script>
 <style scoped>
 /* Static section labels (Workspace / Workloads / Artifacts / ...) — passive,
@@ -288,69 +275,32 @@ const goResult = (path: string) => {
   overscroll-behavior: contain;
 }
 
-/* --- Menu search --- */
-/* Sidebar search: self-contained soft-filled look (independent of global inputs). */
-.menu-search :deep(.el-input__wrapper) {
-  background: color-mix(in srgb, var(--el-text-color-secondary) 8%, transparent) !important;
-  border: 1px solid transparent !important;
-  border-radius: 8px;
-  box-shadow: none !important;
-}
-.menu-search :deep(.el-input__wrapper:hover) {
-  background: color-mix(in srgb, var(--el-text-color-secondary) 12%, transparent) !important;
-}
-.menu-search :deep(.el-input__wrapper.is-focus) {
-  border-color: transparent !important;
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--safe-primary) 20%, transparent) !important;
-}
-
-.menu-search-results {
+/* The search opens from a button shaped like the soft-filled field it replaces. */
+.search-trigger {
   display: flex;
-  flex-direction: column;
-  gap: 2px;
-  z-index: 5;
-  background: var(--safe-bg);
-}
-.menu-search-item {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
+  align-items: center;
   gap: 8px;
   width: 100%;
-  padding: 7px 12px;
+  height: 32px;
+  padding: 0 10px;
   border: none;
   border-radius: 8px;
-  background: transparent;
-  color: var(--el-menu-text-color);
+  background: color-mix(in srgb, var(--el-text-color-secondary) 8%, transparent);
+  color: var(--el-text-color-secondary);
   font-size: 14px;
-  text-align: left;
   cursor: pointer;
 }
-.menu-search-item:hover {
-  background: color-mix(in srgb, var(--safe-primary) 8%, transparent);
+.search-trigger:hover {
+  background: color-mix(in srgb, var(--el-text-color-secondary) 12%, transparent);
 }
-.menu-search-item.is-active {
-  color: var(--safe-primary);
-  background: color-mix(in srgb, var(--safe-primary) 12%, transparent);
-}
-.menu-search-item__name {
-  flex: 1;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.menu-search-item__section {
-  flex-shrink: 0;
+.search-trigger__key {
+  margin-left: auto;
+  padding: 0 6px;
+  border: 1px solid var(--el-border-color);
+  border-radius: 4px;
+  font-family: inherit;
   font-size: 11px;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
-  color: var(--el-text-color-secondary);
-}
-.menu-search-empty {
-  padding: 12px;
-  text-align: center;
-  font-size: 13px;
-  color: var(--el-text-color-secondary);
+  line-height: 18px;
 }
 .app-logo {
   height: 50px;

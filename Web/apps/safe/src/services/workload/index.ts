@@ -1,4 +1,5 @@
 import request from '@/services/request'
+import type { AxiosRequestConfig } from 'axios'
 import { rootCauseRequest } from '@/services/request'
 import type {
   WorkloadParams,
@@ -17,14 +18,14 @@ import type {
 
 const LONG_TIMEOUT = 30_000
 
-export const getWorkloadsList = (params: WorkloadParams): Promise<any> => {
+export const getWorkloadsList = (params: WorkloadParams, config?: AxiosRequestConfig): Promise<any> => {
   // Special handling for phase parameter: convert array to comma-separated string
   const processedParams = { ...params, src: 'console' }
   if (Array.isArray(params.phase) && params.phase.length > 0) {
     // Convert phase array to comma-separated string format: "Pending, Running"
     processedParams.phase = params.phase.join(',') as any
   }
-  return request.get('/workloads', { params: processedParams, timeout: LONG_TIMEOUT })
+  return request.get('/workloads', { params: processedParams, timeout: LONG_TIMEOUT, ...config })
 }
 
 export const getWorkloadDetail = (id: string): Promise<any> =>

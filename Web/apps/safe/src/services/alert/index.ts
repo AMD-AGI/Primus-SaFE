@@ -1,4 +1,5 @@
 import request from '@/services/request'
+import type { AxiosRequestConfig } from 'axios'
 import type {
   AlertDetail,
   AlertFilter,
@@ -33,8 +34,10 @@ const path = (base: string, name: string) => `${base}/${encodeURIComponent(name)
 export const listAlerts = (params: AlertQuery): Promise<ListAlertsResp> =>
   request.get('/alerts', { params })
 
-export const getAlertSummary = (params: AlertFilter): Promise<AlertSummary> =>
-  request.get('/alerts/summary', { params })
+export const getAlertSummary = (
+  params: AlertFilter,
+  config?: AxiosRequestConfig,
+): Promise<AlertSummary> => request.get('/alerts/summary', { params, ...config })
 
 /**
  * The alert as it fired in the range. One that did not fire in it, or that the user may not see,

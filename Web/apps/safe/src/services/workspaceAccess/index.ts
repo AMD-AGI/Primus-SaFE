@@ -1,4 +1,5 @@
 import request from '@/services/request'
+import type { AxiosRequestConfig } from 'axios'
 import type {
   CreateWorkspaceAccessRequest,
   ListWorkspaceAccessRequestsResp,
@@ -20,8 +21,9 @@ export const createWorkspaceAccessRequest = (
 /** listWorkspaceAccessRequests lists the caller's requests, or the pending requests the caller may decide. */
 export const listWorkspaceAccessRequests = (
   view: WorkspaceAccessRequestView,
+  config?: AxiosRequestConfig,
 ): Promise<ListWorkspaceAccessRequestsResp> =>
-  request.get('/workspace-access-requests', { params: { view } })
+  request.get('/workspace-access-requests', { params: { view }, ...config })
 
 /** getWorkspaceAccessRequest reads one request. A refusal (403) is left to the caller. */
 export const getWorkspaceAccessRequest = (id: string): Promise<WorkspaceAccessRequestDetail> =>

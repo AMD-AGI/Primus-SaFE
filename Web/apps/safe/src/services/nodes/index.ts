@@ -1,4 +1,5 @@
 import request from '@/services/request'
+import type { AxiosRequestConfig } from 'axios'
 // import { withFieldDefaults } from '@/utils/index'
 import type {
   GetNodePodLogResponse,
@@ -57,8 +58,8 @@ export const getSecretDetail = (id: string): Promise<any> => request.get(`/secre
 export const editSecret = (id: string, data: any) => request.patch(`/secrets/${id}`, data)
 
 // node list
-export const getNodesList = (params: NodesParams): Promise<any> =>
-  request.get('/nodes', { params, timeout: LONG_TIMEOUT })
+export const getNodesList = (params: NodesParams, config?: AxiosRequestConfig): Promise<any> =>
+  request.get('/nodes', { params, timeout: LONG_TIMEOUT, ...config })
 
 export const getNodeDetail = (id: string): Promise<any> =>
   request.get(`/nodes/${id}`, { timeout: LONG_TIMEOUT })
