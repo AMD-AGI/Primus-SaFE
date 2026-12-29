@@ -685,6 +685,17 @@ func TestExternalDelegatedTokenExclusions(t *testing.T) {
 	require.NoError(t, err)
 }
 
+// A token that a client got in exchange for the one of another client names both.
+func TestExternalDelegatedPriorActor(t *testing.T) {
+	e := newExtEnv(t, adminMapping, false)
+	tok := e.jwt(map[string]any{"client_id": "svc-claw", "scope": "safe.api",
+		"act": map[string]any{"sub": "svc-claw", "act": map[string]any{"sub": "svc-ops"}}})
+	c, err := extParse(t, http.MethodGet, "/api/v1/users/self", tok)
+	require.NoError(t, err)
+	require.Equal(t, "svc-claw", c.GetString(common.VerifiedActorClient))
+	require.Equal(t, "svc-ops", c.GetString(common.PriorActor))
+}
+
 // A delegated token whose act carries only sub still counts as delegated (RefuseLimitedCredential
 // and audit), but VerifiedActorClient stays empty so client allowlists do not match the subject.
 func TestExternalDelegatedSubjectOnlyAct(t *testing.T) {

@@ -1376,6 +1376,13 @@ func GetOpsAgentClientIds() []string {
 	return getStringSlice(opsAgentClientIds, nil)
 }
 
+// GetOpsAgentViaClientIds returns ops_agent.via_client_ids: the identity client ids that may pass on a request of
+// a client in ops_agent.client_ids, with a token exchanged from the one of that client. Exact match, no wildcards.
+// Empty by default, and then such a client has to call directly.
+func GetOpsAgentViaClientIds() []string {
+	return getStringSlice(opsAgentViaClientIds, nil)
+}
+
 // GetDataplaneDebugAgentRate returns dataplane.debug_agent.rate: the requests a second each of those users
 // may send to one cluster's data plane through one apiserver replica, 5 by default; 0 refuses them all.
 func GetDataplaneDebugAgentRate() float64 { return getFloat(dataplaneDebugAgentRate, 5) }

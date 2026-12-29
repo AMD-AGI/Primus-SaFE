@@ -284,6 +284,11 @@ auth:
 ops_agent:
   # Empty: both routes refuse every caller. List the identity client id of the operations agent.
   client_ids: []
+  # The clients that pass a request of the operations agent on with a token exchanged from its own, as Claw does for
+  # the tools of a session. Such a call is taken only when the agent is the party right before this client in the
+  # "act" of the token. That party may be named by a "sub" alone, so list a client only when the identity provider
+  # puts clients and never users into "act". Empty: the agent has to call directly.
+  via_client_ids: []
 # Reads of the clusters' data planes through /api/v1/clusters/<cluster>/dataplane/v1/.
 dataplane:
   debug_agent:

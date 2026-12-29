@@ -292,6 +292,7 @@ func parseExternal(c *gin.Context, st *externalAuth) (handled bool, err error) {
 		// it is empty when act names only a subject.
 		c.Set(common.ActorClientId, id.Actor)
 		c.Set(common.VerifiedActorClient, id.ActorClient)
+		c.Set(common.PriorActor, id.PriorActor)
 		c.Set(common.TokenJti, id.Jti)
 	}
 	if id.ScopedKey {

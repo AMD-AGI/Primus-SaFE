@@ -436,7 +436,7 @@ expect "releases cannot be listed: refused" refused
 expect "releases cannot be listed: says so" grep -q 'cannot list the helm releases' "$OUT/log"
 # but an explicit mode needs no reading of the release's values (nor do explicit SSO settings, nor
 # an explicit external_user_dir_mounts, nor explicit console_return_prefixes, robust_management_cluster,
-# apiserver_trusted_proxies or dataplane_debug_agent_users)
+# apiserver_trusted_proxies, dataplane_debug_agent_users or the two ops_agent keys)
 FAKE_GET_FAIL=1 run_upgrade "$LIVE_EXTERNAL" "$AUTH_ENV
 oidc_login_enable=false
 sso_bridge_allowlist='[]'
@@ -445,7 +445,9 @@ workload_low_utilization_enable=true
 robust_management_cluster=tw-project2
 console_return_prefixes='[]'
 apiserver_trusted_proxies='[]'
-dataplane_debug_agent_users='[]'"
+dataplane_debug_agent_users='[]'
+ops_agent_client_ids='[]'
+ops_agent_via_client_ids='[]'"
 expect "release values cannot be read, .env has every key: applied" applied
 
 # 10. Values that cannot be used are refused before anything is changed.
@@ -973,6 +975,53 @@ console_return_prefixes='[]'
 apiserver_trusted_proxies='[]'"
 expect "live debug agent users cannot be read: refused" refused
 expect "live debug agent users cannot be read: says so" grep -q 'dataplane.debug_agent.users is unknown' "$OUT/log"
+
+# ops_agent: each list of .env (a JSON array of client ids) wins; a list that .env leaves out stays as the running
+# release has it, and a fresh install lists none.
+ops_agent_is() { # ops_agent_is <client_ids> <via_client_ids>: the rendered ops_agent holds these lists
+  [[ "$(awk '/^    ops_agent:$/ {a = 1; next} a && !/^      / {a = 0} a' "$OUT/rendered.yaml")" == \
+    "      client_ids: $1
+      via_client_ids: $2" ]]
+}
+OPS='ops_agent_client_ids='"'"'["svc-ops"]'"'"
+VIA='ops_agent_via_client_ids='"'"'["svc-claw"]'"'"
+run_upgrade "" ""
+expect "ops agent, fresh install: none" ops_agent_is '[]' '[]'
+run_upgrade "" "$OPS
+$VIA"
+expect "ops agent from .env: applied" applied
+expect "ops agent from .env: rendered" ops_agent_is '["svc-ops"]' '["svc-claw"]'
+run_upgrade "" "ops_agent_client_ids="
+expect "empty ops agent clients are the empty list" ops_agent_is '[]' '[]'
+for bad in 'svc-ops' '{"a":"svc-ops"}' '[1]' '["svc-ops",""]' '["svc ops"]'; do
+  for key in ops_agent_client_ids ops_agent_via_client_ids; do
+    run_upgrade "" "$key='$bad'"
+    expect "$key $bad: refused" refused
+    expect "$key $bad: says so" grep -q "$key in .env is not a JSON array of client ids" "$OUT/log"
+  done
+done
+LIVE_OPS='{"ops_agent":{"client_ids":["svc-ops"],"via_client_ids":["svc-claw"]}}'
+run_upgrade "$LIVE_OPS" ""
+expect "live ops agent, no .env key: applied" applied
+expect "live ops agent, no .env key: kept" ops_agent_is '["svc-ops"]' '["svc-claw"]'
+run_upgrade "$LIVE_OPS" 'ops_agent_client_ids='"'"'["svc-new"]'"'"
+expect "live ops agent, one .env key: only that list changes" ops_agent_is '["svc-new"]' '["svc-claw"]'
+run_upgrade "$LIVE_OPS" "ops_agent_client_ids='[]'
+ops_agent_via_client_ids='[]'"
+expect "live ops agent, .env empties the lists" ops_agent_is '[]' '[]'
+run_upgrade '{"ops_agent":{"client_ids":"svc-a, svc-b"}}' ""
+expect "live ops agent as a comma separated string: kept as a list" ops_agent_is '["svc-a","svc-b"]' '[]'
+for live in '{"ops_agent":{"client_ids":[]}}' '{"ops_agent":null}' '{"apiserver":{"replicas":2}}'; do
+  run_upgrade "$live" ""
+  expect "live $live, no .env key: none" ops_agent_is '[]' '[]'
+  RUN_PATH="$NOJQ" run_upgrade "$live" ""
+  expect "no jq, live $live, no .env key: applied" applied
+done
+RUN_PATH="$NOJQ" run_upgrade "" "$OPS"
+expect "no jq, ops agent in .env: refused" refused
+RUN_PATH="$NOJQ" run_upgrade "$LIVE_OPS" ""
+expect "no jq, live ops agent: refused" refused
+expect "no jq, live ops agent: asks for jq" grep -q 'runs with ops_agent clients' "$OUT/log"
 
 # cluster_nets: per-cluster NICs reach the rendered workload templates. Every listed cluster has its own templates,
 # and default_cluster names the one whose templates serve a cluster that is not listed.

@@ -266,6 +266,8 @@ const (
 
 	// client ids trusted to run read-only commands on nodes for the operations agent
 	opsAgentClientIds = "ops_agent.client_ids"
+	// client ids that pass a request of the operations agent on, with a token exchanged from its own
+	opsAgentViaClientIds = "ops_agent.via_client_ids"
 
 	// rbac projection of workspace membership
 	rbacPrefix        = "rbac."
