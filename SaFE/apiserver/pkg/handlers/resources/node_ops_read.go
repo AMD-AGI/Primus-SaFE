@@ -75,11 +75,13 @@ func (h *Handler) nodeOpsRead(c *gin.Context) (interface{}, error) {
 	summary := opsReadCommandSummary(command)
 	if err != nil {
 		klog.ErrorS(err, "operations agent node exec failed",
-			"node", node.Name, "client", opsAgentCallerID(c), "command", summary)
+			"node", node.Name, "client", opsAgentCallerID(c),
+			"user", c.GetString(common.UserId), "tokenJti", c.GetString(common.TokenJti), "command", summary)
 		return nil, commonerrors.NewInternalError(fmt.Sprintf("ssh exec failed: %v", err))
 	}
 	klog.InfoS("operations agent node exec",
-		"node", node.Name, "client", opsAgentCallerID(c), "command", summary,
+		"node", node.Name, "client", opsAgentCallerID(c),
+		"user", c.GetString(common.UserId), "tokenJti", c.GetString(common.TokenJti), "command", summary,
 		"exitCode", result.ExitCode, "truncated", result.Truncated)
 	return result, nil
 }

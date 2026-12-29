@@ -51,7 +51,8 @@ type Identity struct {
 	// PriorActor is the party that acted for ID right before Actor, when Actor holds the credential by an
 	// exchange: act.act.client_id, else act.act.sub. It says how the current actor came to act and is no
 	// authority of its own (RFC 8693 section 4.1), so it may narrow what a trusted ActorClient is allowed and
-	// never allows anything alone. Empty when there is none.
+	// never allows anything alone. A sub is a client only when the issuer puts no users into act. Empty when there
+	// is none.
 	PriorActor string
 	// Scopes are the scopes of a delegated credential or of a scoped API key.
 	Scopes []string

@@ -196,7 +196,8 @@ func (h *Handler) authorizeOpsRead(c *gin.Context) error {
 	}, false)
 }
 
-// opsAgentCallerID names the caller in the logs: the client, and the one it passes the request on for.
+// opsAgentCallerID names the caller in the logs: the client, and the one it passes the request on for. The audit
+// record of the request has the same user and token id.
 func opsAgentCallerID(c *gin.Context) string {
 	current := strings.TrimSpace(c.GetString(common.VerifiedActorClient))
 	if prior := strings.TrimSpace(c.GetString(common.PriorActor)); prior != "" {

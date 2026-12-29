@@ -463,24 +463,39 @@ func TestOpsRead_OnlyForSystemAdmins(t *testing.T) {
 		t.Error("a command ran")
 		return nil, nil
 	}
+	current, prior := "svc-ops", ""
 	call := func(run gin.HandlerFunc, userId, body string) int {
 		rsp := httptest.NewRecorder()
 		c, _ := gin.CreateTestContext(rsp)
 		c.Request = httptest.NewRequest(http.MethodPost, "/", strings.NewReader(body))
 		c.Request.Header.Set("Content-Type", "application/json")
-		c.Set(common.VerifiedActorClient, "svc-ops")
+		c.Set(common.VerifiedActorClient, current)
+		c.Set(common.PriorActor, prior)
 		c.Set(common.UserId, userId)
 		c.Set(common.Name, "missing")
 		run(c)
 		return rsp.Code
 	}
-	for _, userId := range []string{"", "member", "readonly", "restricted"} {
-		assert.Equal(t, http.StatusForbidden, call(h.ClusterOpsRead, userId, `{"command":"kubectl get nodes"}`), "cluster %q", userId)
-		assert.Equal(t, http.StatusForbidden, call(h.NodeOpsRead, userId, `{"command":"uptime"}`), "node %q", userId)
+	check := func() {
+		t.Helper()
+		for _, userId := range []string{"", "member", "readonly", "restricted"} {
+			assert.Equal(t, http.StatusForbidden, call(h.ClusterOpsRead, userId, `{"command":"kubectl get nodes"}`), "cluster %q", userId)
+			assert.Equal(t, http.StatusForbidden, call(h.NodeOpsRead, userId, `{"command":"uptime"}`), "node %q", userId)
+		}
+		assert.Equal(t, http.StatusUnauthorized, call(h.ClusterOpsRead, "unknown", `{"command":"kubectl get nodes"}`))
+		assert.Equal(t, http.StatusNotFound, call(h.ClusterOpsRead, admin.Name, `{"command":"kubectl get nodes"}`), "an administrator passes the check")
+		assert.Equal(t, http.StatusNotFound, call(h.NodeOpsRead, admin.Name, `{"command":"uptime"}`), "an administrator passes the check")
 	}
-	assert.Equal(t, http.StatusUnauthorized, call(h.ClusterOpsRead, "unknown", `{"command":"kubectl get nodes"}`))
-	assert.Equal(t, http.StatusNotFound, call(h.ClusterOpsRead, admin.Name, `{"command":"kubectl get nodes"}`), "an administrator passes the check")
-	assert.Equal(t, http.StatusNotFound, call(h.NodeOpsRead, admin.Name, `{"command":"uptime"}`), "an administrator passes the check")
+	check()
+
+	viper.Set("ops_agent.via_client_ids", []string{"svc-claw"})
+	current, prior = "svc-claw", "svc-ops"
+	check()
+	for _, other := range []string{"", "svc-other"} {
+		prior = other
+		assert.Equal(t, http.StatusForbidden, call(h.ClusterOpsRead, admin.Name, `{"command":"kubectl get nodes"}`), "an administrator without the agent, prior %q", other)
+		assert.Equal(t, http.StatusForbidden, call(h.NodeOpsRead, admin.Name, `{"command":"uptime"}`), "an administrator without the agent, prior %q", other)
+	}
 }
 
 func TestOpsReadLogLines(t *testing.T) {

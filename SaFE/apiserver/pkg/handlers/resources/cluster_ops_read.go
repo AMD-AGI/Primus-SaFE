@@ -50,12 +50,14 @@ func (h *Handler) clusterOpsRead(c *gin.Context) (interface{}, error) {
 	summary := opsReadCommandSummary(command)
 	if err != nil {
 		klog.ErrorS(err, "operations agent cluster exec failed",
-			"cluster", cluster.Name, "client", opsAgentCallerID(c), "command", summary)
+			"cluster", cluster.Name, "client", opsAgentCallerID(c),
+			"user", c.GetString(common.UserId), "tokenJti", c.GetString(common.TokenJti), "command", summary)
 		return nil, commonerrors.NewInternalError(fmt.Sprintf("ssh exec failed: %v", err))
 	}
 	result.Stdout = hideDescribedEnvironment(command, result.Stdout)
 	klog.InfoS("operations agent cluster exec",
-		"cluster", cluster.Name, "master", result.Target, "client", opsAgentCallerID(c), "command", summary,
+		"cluster", cluster.Name, "master", result.Target, "client", opsAgentCallerID(c),
+		"user", c.GetString(common.UserId), "tokenJti", c.GetString(common.TokenJti), "command", summary,
 		"exitCode", result.ExitCode, "truncated", result.Truncated)
 	return result, nil
 }
