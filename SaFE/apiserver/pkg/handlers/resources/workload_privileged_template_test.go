@@ -141,6 +141,7 @@ func (f *privilegedTemplateFixture) createBuilt(t *testing.T, userId, name, kind
 	// ScaleSet and GithubRunner encrypt the owner's platform key at create.
 	if kind == common.CICDScaleRunnerSetKind || kind == common.CICDGithubRunnerKind {
 		stubCICDPlatformKey(t, "ak-test-key")
+		stubCICDCryptoPassthrough(t)
 	}
 	_, err := f.h.createWorkloadImpl(c, workload, user, f.h.accessController.GetRoles(t.Context(), user))
 	return err

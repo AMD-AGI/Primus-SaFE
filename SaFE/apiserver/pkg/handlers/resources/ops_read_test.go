@@ -99,9 +99,85 @@ func TestValidateOpsReadCommand(t *testing.T) {
 	assert.Error(t, validateOpsReadCommand("kubectl --server=https://x get pods", opsReadOnMaster))
 	assert.Error(t, validateOpsReadCommand("kubectl get ns default -o go-template-file=/etc/kubernetes/pki/ca.key", opsReadOnMaster))
 	assert.Error(t, validateOpsReadCommand("kubectl cluster-info dump --output-directory=/etc/cron.d", opsReadOnMaster))
+	assert.NoError(t, validateOpsReadCommand("kubectl explain pod", opsReadOnMaster))
+	assert.NoError(t, validateOpsReadCommand("kubectl api-versions", opsReadOnMaster))
+	assert.NoError(t, validateOpsReadCommand("kubectl top nodes", opsReadOnMaster))
+	assert.NoError(t, validateOpsReadCommand("kubectl api-resources --api-group=apps", opsReadOnMaster))
+	assert.Error(t, validateOpsReadCommand("kubectl explain pod --output=go-template", opsReadOnMaster))
+	assert.Error(t, validateOpsReadCommand("kubectl top nodes --heapster-namespace=x", opsReadOnMaster))
 	assert.Error(t, validateOpsReadCommand("uptime", opsReadOnMaster), "host commands stay on the node allowlist")
 	assert.Error(t, validateOpsReadCommand("", opsReadOnNode))
 	assert.Error(t, validateOpsReadCommand(strings.Repeat("a", 513), opsReadOnNode), "over the length cap")
+}
+
+func TestOpsReadSecretRef(t *testing.T) {
+	nodeSecret := &corev1.ObjectReference{Name: "node-ssh", Namespace: "ns"}
+	clusterSecret := &corev1.ObjectReference{Name: "cluster-ssh", Namespace: "ns"}
+	node := &v1.Node{Spec: v1.NodeSpec{SSHSecret: nodeSecret}}
+	cluster := &v1.Cluster{Spec: v1.ClusterSpec{ControlPlane: v1.ControlPlane{SSHSecret: clusterSecret}}}
+	assert.Equal(t, nodeSecret, opsReadSecretRef(node, cluster), "node secret wins")
+	assert.Equal(t, clusterSecret, opsReadSecretRef(&v1.Node{}, cluster), "cluster secret when node has none")
+	assert.Nil(t, opsReadSecretRef(&v1.Node{}, &v1.Cluster{}))
+	assert.Nil(t, opsReadSecretRef(nil, nil))
+}
+
+func TestResolveClusterMaster(t *testing.T) {
+	port := int32(22)
+	secret := &corev1.ObjectReference{Name: "ssh", Namespace: "default"}
+	good := &v1.Node{
+		ObjectMeta: metav1.ObjectMeta{Name: "master-ok"},
+		Spec:       v1.NodeSpec{PrivateIP: "10.0.0.1", Port: &port, SSHSecret: secret},
+	}
+	noIP := &v1.Node{
+		ObjectMeta: metav1.ObjectMeta{Name: "master-noip"},
+		Spec:       v1.NodeSpec{Port: &port, SSHSecret: secret},
+	}
+	external := &v1.Node{
+		ObjectMeta: metav1.ObjectMeta{Name: "master-ext"},
+		Spec: v1.NodeSpec{
+			PrivateIP: "10.0.0.9", Port: &port, SSHSecret: secret,
+			LifecycleMode: v1.NodeLifecycleExternal,
+			ExternalRef:   &v1.NodeExternalRef{Provider: "spur", AllocationId: "a", Generation: 1},
+		},
+	}
+	h, _ := newAdminHandlerWithObjects(good, noIP, external)
+
+	got, err := h.resolveClusterMaster(t.Context(), &v1.Cluster{
+		ObjectMeta: metav1.ObjectMeta{Name: "c1"},
+		Spec:       v1.ClusterSpec{ControlPlane: v1.ControlPlane{Nodes: []string{"missing", "master-noip", "master-ext", "master-ok"}}},
+	})
+	require.NoError(t, err)
+	assert.Equal(t, "master-ok", got.Name)
+
+	_, err = h.resolveClusterMaster(t.Context(), nil)
+	assert.Error(t, err)
+	_, err = h.resolveClusterMaster(t.Context(), &v1.Cluster{Spec: v1.ClusterSpec{ControlPlane: v1.ControlPlane{Nodes: nil}}})
+	assert.Error(t, err)
+	_, err = h.resolveClusterMaster(t.Context(), &v1.Cluster{
+		Spec: v1.ClusterSpec{ControlPlane: v1.ControlPlane{Nodes: []string{"master-ext", "master-noip"}}},
+	})
+	assert.Error(t, err)
+}
+
+func TestParseOpsReadRequest(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	body := func(s string) *gin.Context {
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		c.Request = httptest.NewRequest(http.MethodPost, "/", strings.NewReader(s))
+		c.Request.Header.Set("Content-Type", "application/json")
+		return c
+	}
+	cmd, timeout, err := parseOpsReadRequest(body(`{"command":"uptime","timeoutSeconds":90}`), opsReadOnNode)
+	require.NoError(t, err)
+	assert.Equal(t, "uptime", cmd)
+	assert.Equal(t, opsReadMaxTimeout, timeout, "timeout is capped")
+	cmd, timeout, err = parseOpsReadRequest(body(`{"command":"uptime"}`), opsReadOnNode)
+	require.NoError(t, err)
+	assert.Equal(t, opsReadDefaultTimeout, timeout)
+	_, _, err = parseOpsReadRequest(body(`{"command":"reboot"}`), opsReadOnNode)
+	assert.Error(t, err)
+	_, _, err = parseOpsReadRequest(body(`{`), opsReadOnNode)
+	assert.Error(t, err)
 }
 
 func TestNodeOpsRead_ForbiddenWithoutClient(t *testing.T) {
