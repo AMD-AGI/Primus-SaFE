@@ -159,12 +159,29 @@ export interface AlertRuleSpec {
   labels?: Record<string, string>
   annotations?: Record<string, string>
   notification?: { channels: string[]; template?: string }
+  /** Without it the rule only notifies. */
+  fault?: RuleFault
   disabled: boolean
   /**
    * The generation of the spec as read. A PUT carrying it is refused with 409 when the rule
    * changed since; one without it replaces the rule whatever changed.
    */
   generation?: number
+}
+
+/** A rule's alerts make one fault per node. */
+export interface RuleFault {
+  /** `taint` isolates the node; an empty or missing action only records the fault. */
+  action?: 'taint' | ''
+  /** `true` when left out: the isolation ends 5 minutes after all the node's alerts resolve. */
+  autoRepair?: boolean
+}
+
+export interface RuleFaultStatus {
+  openFaults: number
+  isolatedNodes: number
+  /** Alerts without a `node` label, or whose node is not in the cluster: they make no fault. */
+  alertsWithoutNode: number
 }
 
 export interface RuleClusterStatus {
@@ -178,6 +195,8 @@ export interface AlertRule extends AlertRuleSpec {
   clusterCount: number
   syncedCount: number
   clusterStatus: RuleClusterStatus[]
+  /** Left out when the rule has no `fault`. */
+  faultStatus?: RuleFaultStatus
   creationTime: string
 }
 

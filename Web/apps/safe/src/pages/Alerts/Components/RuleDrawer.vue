@@ -163,6 +163,26 @@
           Templates of the channels' type. Channels of different types each use their default.
         </el-text>
       </el-form-item>
+      <el-form-item label="Isolate node">
+        <el-switch v-model="form.fault.isolate" />
+        <el-text class="ml-3" type="info" size="small">
+          {{
+            form.fault.isolate || !form.fault.recordOnly
+              ? 'While an alert fires, no new workload is scheduled on its node'
+              : 'Off: each node with alerts gets a fault, but is not isolated'
+          }}
+        </el-text>
+      </el-form-item>
+      <el-form-item v-if="form.fault.isolate" label="Undo isolation">
+        <el-switch v-model="form.fault.autoRepair" />
+        <el-text class="ml-3" type="info" size="small">
+          {{
+            form.fault.autoRepair
+              ? "Automatically, 5 minutes after all the node's alerts resolve"
+              : 'Only when a person stops the fault'
+          }}
+        </el-text>
+      </el-form-item>
     </el-form>
     <template #footer>
       <el-button @click="visible = false">{{ userStore.isManager ? 'Cancel' : 'Close' }}</el-button>
@@ -194,8 +214,10 @@ import type {
 import { useUserStore } from '@/stores/user'
 import { SEVERITIES } from '../alertView'
 import {
+  FAULT_RULE_NAME_MAX,
   LOG_TARGET_FIELDS,
   RULE_NAME_PATTERN,
+  faultOf,
   ruleFormOf,
   ruleSpecOf,
   templatesForChannels,
@@ -266,6 +288,12 @@ const rules: FormRules = {
       pattern: RULE_NAME_PATTERN,
       message:
         'Lowercase letters, digits and hyphens, starting and ending with a letter or digit, at most 63 characters',
+    },
+    {
+      validator: (_rule, v: string, cb) =>
+        faultOf(form.fault) && v.trim().length > FAULT_RULE_NAME_MAX
+          ? cb(new Error(`At most ${FAULT_RULE_NAME_MAX} characters for a rule that makes faults`))
+          : cb(),
     },
   ],
   clusters: [
