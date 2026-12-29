@@ -38,9 +38,90 @@ const (
 	opsExecSSHRoot        = "root"
 )
 
-// Shell metacharacters that would turn one argv into a shell pipeline. Which commands are
-// appropriate is the caller's policy (the operations agent); SaFE only executes.
+// opsExecKind selects which allowlist a command is checked against.
+type opsExecKind int
+
+const (
+	opsExecOnMaster opsExecKind = iota
+	opsExecOnNode
+)
+
+// Shell metacharacters that would let a command escape the allowlist into a shell pipeline.
 const opsExecShellMeta = ";|&`$()<>\n\r\\"
+
+// nodeOpsExecExact is the exact host commands allowed on a managed worker (or master as host).
+var nodeOpsExecExact = map[string]struct{}{
+	"uname -a":                    {},
+	"uptime":                      {},
+	"hostname":                    {},
+	"date -u":                     {},
+	"cat /etc/os-release":         {},
+	"df -h":                       {},
+	"free -h":                     {},
+	"ip -br link":                 {},
+	"ip -br addr":                 {},
+	"dmesg -T":                    {},
+	"systemctl is-system-running": {},
+	"nvidia-smi -L":               {},
+	"rocm-smi":                    {},
+	"crictl ps":                   {},
+	"crictl ps -a":                {},
+}
+
+// nodeOpsExecPrefixes allows parameterized read-only log commands on a managed node.
+var nodeOpsExecPrefixes = []string{
+	"journalctl ",
+	"dmesg ",
+	"crictl logs ",
+}
+
+// Forbidden fragments inside an otherwise prefix-matched node log command.
+var nodeOpsExecDeniedTokens = []string{
+	" --vacuum", " --rotate", " --flush", " --sync",
+	" -f ", " --follow", // follow streams until timeout; prefer a bounded -n / --since
+	" --user-unit=", // keep to host/system journals for ops diagnosis
+}
+
+// masterOpsExecExact is the short fixed list for data-plane master diagnosis.
+var masterOpsExecExact = map[string]struct{}{
+	"kubectl version --client=false":                       {},
+	"kubectl get nodes -o wide":                            {},
+	"kubectl get nodes":                                    {},
+	"kubectl get pods -A -o wide":                          {},
+	"kubectl get pods -A":                                  {},
+	"kubectl get events -A --sort-by=.lastTimestamp":       {},
+	"kubectl get nodeclasses.autopilot.amd.com -A":         {},
+	"kubectl get nodeclasses.autopilot.amd.com -A -o wide": {},
+	"kubectl get gpupools.autopilot.amd.com -A":            {},
+	"kubectl api-resources --api-group=autopilot.amd.com":  {},
+	"kubectl -n autopilot get deploy,pods,svc":             {},
+	"kubectl -n autopilot get deploy,pods":                 {},
+	"kubectl -n autopilot get pods -o wide":                {},
+	"autopilot version": {},
+	"autopilot status":  {},
+}
+
+// masterKubectlVerbs are the only kubectl verbs ops-exec may run on a master.
+var masterKubectlVerbs = map[string]struct{}{
+	"get": {}, "describe": {}, "logs": {}, "top": {}, "explain": {},
+	"api-resources": {}, "api-versions": {}, "version": {}, "cluster-info": {},
+}
+
+// Forbidden token fragments inside an otherwise accepted kubectl command.
+var masterOpsExecDeniedTokens = []string{
+	" apply", " create", " delete", " edit", " patch", " replace", " scale",
+	" rollout", " cordon", " uncordon", " drain", " taint", " label ", " annotate ",
+	" exec", " attach", " cp ", " run ", " auth can-i",
+	"--kubeconfig", "--token", "--as=", "--as-group",
+	" -f ", " --follow", // prefer --tail / --since for bounded log reads
+}
+
+// kubectlGlobalFlagsTakingValue are kubectl flags that may appear before the verb and consume the next token.
+var kubectlGlobalFlagsTakingValue = map[string]struct{}{
+	"-n": {}, "--namespace": {}, "-l": {}, "--selector": {},
+	"-o": {}, "--output": {}, "--context": {}, "--cluster": {}, "--user": {},
+	"--request-timeout": {}, "--v": {},
+}
 
 // opsExecRunner runs one command through SSH. Tests replace it.
 var opsExecRunner = runOpsExecSSH
@@ -93,15 +174,14 @@ func opsExecCommandSummary(command string) string {
 	return fmt.Sprintf("%s (+%d args)", fields[0], len(fields)-1)
 }
 
-// parseOpsExecRequest binds the body and applies platform limits (length, shell meta, timeout).
-// Which commands are appropriate is the caller's policy, not SaFE's.
-func parseOpsExecRequest(c *gin.Context) (command string, timeout int, err error) {
+// parseOpsExecRequest binds and validates timeout; command allowlist is checked by kind.
+func parseOpsExecRequest(c *gin.Context, kind opsExecKind) (command string, timeout int, err error) {
 	req := &view.OpsExecRequest{}
 	if err = c.ShouldBindJSON(req); err != nil {
 		return "", 0, commonerrors.NewBadRequest(err.Error())
 	}
 	command = strings.TrimSpace(req.Command)
-	if err = validateOpsExecCommand(command); err != nil {
+	if err = validateOpsExecCommand(command, kind); err != nil {
 		return "", 0, err
 	}
 	timeout = req.TimeoutSeconds
@@ -114,8 +194,8 @@ func parseOpsExecRequest(c *gin.Context) (command string, timeout int, err error
 	return command, timeout, nil
 }
 
-// validateOpsExecCommand applies only platform safety: non-empty, length, no shell metas or controls.
-func validateOpsExecCommand(command string) error {
+// validateOpsExecCommand enforces the short allowlist for the target kind.
+func validateOpsExecCommand(command string, kind opsExecKind) error {
 	if command == "" {
 		return commonerrors.NewBadRequest("command is required")
 	}
@@ -128,6 +208,74 @@ func validateOpsExecCommand(command string) error {
 	for _, r := range command {
 		if unicode.IsControl(r) {
 			return commonerrors.NewBadRequest("command must not contain control characters")
+		}
+	}
+	switch kind {
+	case opsExecOnNode:
+		if _, ok := nodeOpsExecExact[command]; ok {
+			return nil
+		}
+		for _, p := range nodeOpsExecPrefixes {
+			if strings.HasPrefix(command, p) {
+				if err := denyOpsExecTokens(command, nodeOpsExecDeniedTokens, "command uses a disallowed journal/log flag"); err != nil {
+					return err
+				}
+				return nil
+			}
+		}
+		return commonerrors.NewBadRequest("command is not on the node read-only allowlist")
+	case opsExecOnMaster:
+		if _, ok := masterOpsExecExact[command]; ok {
+			return nil
+		}
+		if strings.HasPrefix(command, "kubectl ") {
+			if !kubectlReadOnlyVerb(command) {
+				return commonerrors.NewBadRequest("command is not on the master read-only allowlist")
+			}
+			if err := denyOpsExecTokens(command, masterOpsExecDeniedTokens, "command uses a disallowed kubectl verb or flag"); err != nil {
+				return err
+			}
+			return nil
+		}
+		return commonerrors.NewBadRequest("command is not on the master read-only allowlist")
+	default:
+		return commonerrors.NewBadRequest("unknown ops-exec target")
+	}
+}
+
+// kubectlReadOnlyVerb reports whether a kubectl command's first verb is an allowed read-only one.
+// Global flags such as -n/--namespace may appear before the verb (kubectl -n autopilot logs ...).
+func kubectlReadOnlyVerb(command string) bool {
+	fields := strings.Fields(command)
+	if len(fields) < 2 || fields[0] != "kubectl" {
+		return false
+	}
+	for i := 1; i < len(fields); i++ {
+		f := fields[i]
+		if _, ok := masterKubectlVerbs[f]; ok {
+			return true
+		}
+		if strings.HasPrefix(f, "-") {
+			name, _, hasEq := strings.Cut(f, "=")
+			if hasEq {
+				continue
+			}
+			if _, takes := kubectlGlobalFlagsTakingValue[name]; takes {
+				i++ // skip the value token
+			}
+			continue
+		}
+		return false
+	}
+	return false
+}
+
+// denyOpsExecTokens refuses a command when a denied fragment appears (padded so edge tokens match).
+func denyOpsExecTokens(command string, denied []string, message string) error {
+	lower := " " + strings.ToLower(command) + " "
+	for _, d := range denied {
+		if strings.Contains(lower, d) {
+			return commonerrors.NewBadRequest(message)
 		}
 	}
 	return nil
@@ -184,7 +332,7 @@ type opsExecSessionClient interface {
 	Close() error
 }
 
-// runOpsExecSSH dials target, optionally through jump, and runs the command.
+// runOpsExecSSH dials target, optionally through jump, and runs the allowlisted command.
 func runOpsExecSSH(ctx context.Context, cli client.Client, jump, target *v1.Node, cluster *v1.Cluster, command string) (*view.OpsExecResponse, error) {
 	client, err := opsExecDial(ctx, cli, jump, target, cluster)
 	if err != nil {
