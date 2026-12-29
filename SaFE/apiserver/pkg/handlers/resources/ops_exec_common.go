@@ -46,6 +46,9 @@ const opsExecShellMeta = ";|&`$()<>\n\r\\"
 var opsExecRunner = runOpsExecSSH
 
 // opsAgentCallerAllowed reports whether the request is from a configured operations-agent client.
+// For a delegated credential only Identity.ActorClient (stored as ActorClientId) counts; the
+// represented user id is never matched. A non-delegated credential may match UserId when the
+// service is calling as itself.
 func opsAgentCallerAllowed(c *gin.Context) bool {
 	allowed := commonconfig.GetOpsAgentClientIds()
 	if len(allowed) == 0 {
@@ -56,14 +59,15 @@ func opsAgentCallerAllowed(c *gin.Context) bool {
 		set[id] = struct{}{}
 	}
 	if id := strings.TrimSpace(c.GetString(common.ActorClientId)); id != "" {
-		if _, ok := set[id]; ok {
-			return true
-		}
+		_, ok := set[id]
+		return ok
+	}
+	if c.GetString(common.UserType) == "delegated" {
+		return false
 	}
 	if id := strings.TrimSpace(c.GetString(common.UserId)); id != "" {
-		if _, ok := set[id]; ok {
-			return true
-		}
+		_, ok := set[id]
+		return ok
 	}
 	return false
 }
@@ -209,6 +213,7 @@ func runOpsExecSSH(ctx context.Context, cli client.Client, jump, target *v1.Node
 }
 
 // opsExecDial opens SSH to target. When jump is set and is not the same host, it tunnels through jump.
+// Dial and handshake observe ctx so a stuck TCP or SSH handshake cannot outlive the request timeout.
 func opsExecDial(ctx context.Context, cli client.Client, jump, target *v1.Node, cluster *v1.Cluster) (opsExecSessionClient, error) {
 	if target == nil {
 		return nil, fmt.Errorf("target node is required")
@@ -219,24 +224,40 @@ func opsExecDial(ctx context.Context, cli client.Client, jump, target *v1.Node, 
 	}
 
 	if jump == nil || sameOpsExecHost(jump, target) {
-		return ssh.Dial("tcp", targetAddr, targetCfg)
+		return opsExecSSHDialContext(ctx, targetAddr, targetCfg)
 	}
 
 	jumpCfg, jumpAddr, err := opsExecSSHConfig(ctx, cli, opsExecSecretRef(jump, cluster), jump.Spec.PrivateIP, jump.Spec.Port)
 	if err != nil {
 		return nil, err
 	}
-	jumpClient, err := ssh.Dial("tcp", jumpAddr, jumpCfg)
+	jumpClient, err := opsExecSSHDialContext(ctx, jumpAddr, jumpCfg)
 	if err != nil {
 		return nil, fmt.Errorf("dial jump %s: %w", jumpAddr, err)
 	}
 
-	conn, err := jumpClient.Dial("tcp", targetAddr)
-	if err != nil {
-		_ = jumpClient.Close()
-		return nil, fmt.Errorf("dial %s via jump %s: %w", targetAddr, jump.Name, err)
+	type dialResult struct {
+		conn net.Conn
+		err  error
 	}
-	ncc, chans, reqs, err := ssh.NewClientConn(conn, targetAddr, targetCfg)
+	ch := make(chan dialResult, 1)
+	go func() {
+		conn, err := jumpClient.Dial("tcp", targetAddr)
+		ch <- dialResult{conn, err}
+	}()
+	var conn net.Conn
+	select {
+	case <-ctx.Done():
+		_ = jumpClient.Close()
+		return nil, ctx.Err()
+	case r := <-ch:
+		if r.err != nil {
+			_ = jumpClient.Close()
+			return nil, fmt.Errorf("dial %s via jump %s: %w", targetAddr, jump.Name, r.err)
+		}
+		conn = r.conn
+	}
+	ncc, chans, reqs, err := opsExecNewClientConn(ctx, conn, targetAddr, targetCfg)
 	if err != nil {
 		_ = conn.Close()
 		_ = jumpClient.Close()
@@ -244,6 +265,43 @@ func opsExecDial(ctx context.Context, cli client.Client, jump, target *v1.Node, 
 	}
 	// Keep the jump client open for the life of the target client by wrapping Close.
 	return &jumpHeldClient{Client: ssh.NewClient(ncc, chans, reqs), jump: jumpClient}, nil
+}
+
+// opsExecSSHDialContext dials TCP under ctx and completes the SSH handshake under the same deadline.
+func opsExecSSHDialContext(ctx context.Context, addr string, cfg *ssh.ClientConfig) (*ssh.Client, error) {
+	d := net.Dialer{Timeout: 10 * time.Second}
+	raw, err := d.DialContext(ctx, "tcp", addr)
+	if err != nil {
+		return nil, err
+	}
+	ncc, chans, reqs, err := opsExecNewClientConn(ctx, raw, addr, cfg)
+	if err != nil {
+		_ = raw.Close()
+		return nil, err
+	}
+	return ssh.NewClient(ncc, chans, reqs), nil
+}
+
+// opsExecNewClientConn runs ssh.NewClientConn and aborts when ctx is done.
+func opsExecNewClientConn(ctx context.Context, conn net.Conn, addr string, cfg *ssh.ClientConfig) (ssh.Conn, <-chan ssh.NewChannel, <-chan *ssh.Request, error) {
+	type result struct {
+		ncc   ssh.Conn
+		chans <-chan ssh.NewChannel
+		reqs  <-chan *ssh.Request
+		err   error
+	}
+	ch := make(chan result, 1)
+	go func() {
+		ncc, chans, reqs, err := ssh.NewClientConn(conn, addr, cfg)
+		ch <- result{ncc, chans, reqs, err}
+	}()
+	select {
+	case <-ctx.Done():
+		_ = conn.Close()
+		return nil, nil, nil, ctx.Err()
+	case r := <-ch:
+		return r.ncc, r.chans, r.reqs, r.err
+	}
 }
 
 type jumpHeldClient struct {
@@ -284,6 +342,8 @@ func opsExecSSHConfig(ctx context.Context, cli client.Client, secretRef *corev1.
 	if data, ok := secret.Data[opsExecSSHUserKey]; ok && len(data) > 0 {
 		username = string(data)
 	}
+	// Host keys are not provisioned on Node today; same as resource-manager SSH helpers.
+	// A known_hosts / fingerprint field on the node is a follow-up.
 	cfg := &ssh.ClientConfig{
 		User:            username,
 		HostKeyCallback: ssh.InsecureIgnoreHostKey(),

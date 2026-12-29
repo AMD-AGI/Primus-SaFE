@@ -97,6 +97,15 @@ func oneLine(message string) string {
 
 // APICall makes an internal HTTP request to the SaFE REST API, forwarding auth headers from the MCP context.
 func APICall(ctx context.Context, method, relPath string, body any) (any, error) {
+	return APICallWithClient(ctx, APICallClient, method, relPath, body)
+}
+
+// APICallWithClient is APICall with an explicit http.Client (for calls whose server budget exceeds
+// the shared APICallClient timeout).
+func APICallWithClient(ctx context.Context, client *http.Client, method, relPath string, body any) (any, error) {
+	if client == nil {
+		client = APICallClient
+	}
 	inReq, ok := mcpserver.HTTPRequestFromContext(ctx)
 	if !ok {
 		return nil, fmt.Errorf("tools: incoming HTTP request missing from context; use ContextWithIncomingHTTP")
@@ -148,7 +157,7 @@ func APICall(ctx context.Context, method, relPath string, body any) (any, error)
 		}
 	}
 
-	resp, err := APICallClient.Do(req)
+	resp, err := client.Do(req)
 	if err != nil {
 		return nil, err
 	}

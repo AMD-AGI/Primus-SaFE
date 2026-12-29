@@ -39,11 +39,16 @@ func TestOpsAgentCallerAllowed(t *testing.T) {
 
 	c2, _ := gin.CreateTestContext(httptest.NewRecorder())
 	c2.Set(common.UserId, "svc-ops")
-	assert.True(t, opsAgentCallerAllowed(c2), "the service subject may match too")
+	assert.True(t, opsAgentCallerAllowed(c2), "a non-delegated service subject may match")
 
 	c3, _ := gin.CreateTestContext(httptest.NewRecorder())
 	c3.Set(common.ActorClientId, "other")
 	assert.False(t, opsAgentCallerAllowed(c3))
+
+	c4, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c4.Set(common.UserType, "delegated")
+	c4.Set(common.UserId, "svc-ops")
+	assert.False(t, opsAgentCallerAllowed(c4), "delegated must not fall back to the represented user")
 }
 
 func TestValidateOpsExecCommand(t *testing.T) {

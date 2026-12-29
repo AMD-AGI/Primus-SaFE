@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"time"
 
 	mcpserver "github.com/AMD-AIG-AIMA/SAFE/common/pkg/mcp/server"
 )
@@ -39,7 +40,8 @@ func clusterOpsExec() *mcpserver.MCPTool {
 			"timeout_seconds": prop("integer", "Timeout in seconds, 1–60, default 30"),
 		},
 		restCall{method: http.MethodPost, path: "/clusters/%s/ops-exec", pathArgs: []string{"cluster_id"},
-			required: []string{"cluster_id", "command"},
+			required: []string{"command"},
+			timeout:  70 * time.Second, // covers server max of 60s plus hop overhead
 			body:     []bodyField{{"command", "command"}, {"timeout_seconds", "timeoutSeconds"}}})
 }
 

@@ -275,6 +275,8 @@ func TestScopeAllows(t *testing.T) {
 		{"read: cluster ops-exec", []string{ScopeRead}, http.MethodPost, "/api/v1/clusters/c1/ops-exec", nil, true},
 		{"read: node ops-exec", []string{ScopeRead}, http.MethodPost, "/api/v1/nodes/n1/ops-exec", nil, true},
 		{"read: ops-exec path tricks", []string{ScopeRead}, http.MethodPost, "/api/v1/clusters/c1/../c1/ops-exec", nil, true},
+		{"read: ops-exec suffix on a proxy path", []string{ScopeRead}, http.MethodPost, "/api/v1/llm-proxy/v1/ops-exec", nil, false},
+		{"read: ops-exec under an unrelated resource", []string{ScopeRead}, http.MethodPost, "/api/v1/workloads/w1/ops-exec", nil, false},
 		{"llm: ops-exec", []string{ScopeLLM}, http.MethodPost, "/api/v1/clusters/c1/ops-exec", nil, false},
 	} {
 		t.Run(tt.name, func(t *testing.T) {

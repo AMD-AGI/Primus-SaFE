@@ -201,7 +201,12 @@ func (e *extEnv) jwt(override map[string]any) string {
 }
 
 func (e *extEnv) delegated(scope string) string {
-	return e.jwt(map[string]any{"act": map[string]any{"sub": "svc-bot"}, "scope": scope})
+	// act.client_id (and matching token client_id) is the verified client; act.sub alone is not.
+	return e.jwt(map[string]any{
+		"act":       map[string]any{"client_id": "svc-bot", "sub": "svc-bot"},
+		"client_id": "svc-bot",
+		"scope":     scope,
+	})
 }
 
 func (e *extEnv) user(id string) *v1.User {
@@ -740,7 +745,10 @@ func TestExternalScopedKey(t *testing.T) {
 // and a local account have the stored name; an SSO account otherwise follows the credential, also when that names it by
 // its ID.
 func TestExternalUserName(t *testing.T) {
-	delegated := map[string]any{"act": map[string]any{"sub": "svc-bot"}, "scope": "safe.read", "preferred_username": nil}
+	delegated := map[string]any{
+		"act": map[string]any{"client_id": "svc-bot", "sub": "svc-bot"}, "client_id": "svc-bot",
+		"scope": "safe.read", "preferred_username": nil,
+	}
 	for _, tt := range []struct {
 		name     string
 		accType  v1.UserType

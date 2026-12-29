@@ -287,7 +287,9 @@ func parseExternal(c *gin.Context, st *externalAuth) (handled bool, err error) {
 	userType := UserTypeExternal
 	if id.Delegated() {
 		userType = UserTypeDelegated
-		c.Set(common.ActorClientId, id.Actor)
+		// ActorClientId must be the verified client id (Identity.ActorClient), never Actor
+		// alone: Actor can be an issuer-local user subject and must not pass client allowlists.
+		c.Set(common.ActorClientId, id.ActorClient)
 		c.Set(common.TokenJti, id.Jti)
 	}
 	if id.ScopedKey {
