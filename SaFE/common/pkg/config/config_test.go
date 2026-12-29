@@ -675,6 +675,15 @@ func TestDBTargetSessionAttrsHonoursAnExplicitEmpty(t *testing.T) {
 	viper.Reset()
 }
 
+func TestOpsAgentClientIds(t *testing.T) {
+	viper.Reset()
+	testifyassert.Empty(t, GetOpsAgentClientIds(), "nobody is trusted by default")
+	viper.Set("ops_agent.client_ids", []string{"svc-ops", " svc-ops-2 ", "", "  "})
+	testifyassert.Equal(t, []string{"svc-ops", "svc-ops-2"}, GetOpsAgentClientIds())
+	viper.Set("ops_agent.client_ids", "svc-a, svc-b")
+	testifyassert.Equal(t, []string{"svc-a", "svc-b"}, GetOpsAgentClientIds())
+}
+
 func TestDataplaneDebugAgent(t *testing.T) {
 	viper.Reset()
 	t.Cleanup(viper.Reset)

@@ -31,8 +31,8 @@ func findTool(t *testing.T, name string) *mcpserver.MCPTool {
 
 func TestRegisterAllTools_Count(t *testing.T) {
 	t.Parallel()
-	if n := len(RegisterAllTools()); n != 88 {
-		t.Fatalf("RegisterAllTools: got %d tools want 88", n)
+	if n := len(RegisterAllTools()); n != 90 {
+		t.Fatalf("RegisterAllTools: got %d tools want 90", n)
 	}
 }
 
@@ -134,10 +134,10 @@ func TestRegisterAllTools_GroupCounts(t *testing.T) {
 		"service_":   0,
 	}
 	want := map[string]int{
-		"cluster_":   9,
+		"cluster_":   10,
 		"workspace_": 16,
 		"flavor_":    3,
-		"node_":      12,
+		"node_":      13,
 		"workload_":  18,
 		"opsjob_":    5,
 		"apikey_":    4,
@@ -344,6 +344,7 @@ func minimalArgsForTool(name string) json.RawMessage {
 		"params":               []map[string]any{{"username": "u"}},
 		"service_name":         "primus-safe-apiserver",
 		"enable_notification":  true,
+		"command":              "uptime",
 	}
 	for k, v := range defaults {
 		args[k] = v

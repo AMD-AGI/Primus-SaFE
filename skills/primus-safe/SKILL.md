@@ -41,9 +41,9 @@ Use the SaFE MCP tools (streamable HTTP endpoint `<SAFE_URL>/api/v1/safe-mcp/mcp
 | Stored workload logs, also after the pod is gone | `workload_logs` (filters: `keywords`, `pod_names`, `dispatch_count`, `since`, `until`) |
 | The lines around one stored log line | `workload_log_context` (`doc_id` and `since` from a `workload_logs` line read with `include_ids`) |
 | What the runner controller logged about a CI/CD workload | `workload_arc_logs` |
-| Nodes (filters: `workspace_id`, `cluster_id`, `flavor_id`, `phase`, `available`, `brief`) | `node_list`, `node_get`, `node_status`, `node_reboot_logs`, `node_pod_logs` |
+| Nodes (filters: `workspace_id`, `cluster_id`, `flavor_id`, `phase`, `available`, `brief`) | `node_list`, `node_get`, `node_status`, `node_reboot_logs`, `node_pod_logs`, `node_ops_exec` |
 | The faults recorded for a node (filters: `node_id`, `cluster_id`, `only_open`); a taint set by hand has none, `node_get` shows it | `fault_list`, `node_get` |
-| Clusters | `cluster_list`, `cluster_get`, `cluster_logs` |
+| Clusters | `cluster_list`, `cluster_get`, `cluster_logs`, `cluster_ops_exec` |
 | Hourly GPU allocation and utilization of a cluster, workspace, node or workload; the data disks of its nodes | `cluster_gpu_stats`, `cluster_storage_nodes` |
 | Addons (Helm releases) of a cluster and their health | `addon_list`, `addon_get` |
 | Who can use a workspace; which workspaces accept access requests | `workspace_members`, `workspace_catalog` |

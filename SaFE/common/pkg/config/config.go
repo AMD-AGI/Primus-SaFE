@@ -1369,6 +1369,13 @@ func GetDataplaneDebugAgentUsers() []string {
 	return getStringSlice(dataplaneDebugAgentUsers, nil)
 }
 
+// GetOpsAgentClientIds returns ops_agent.client_ids: the identity client ids (or the service subject) that
+// may call POST /clusters/{id}/ops-exec and POST /nodes/{id}/ops-exec. Exact match, no wildcards.
+// Empty by default, and then nobody may.
+func GetOpsAgentClientIds() []string {
+	return getStringSlice(opsAgentClientIds, nil)
+}
+
 // GetDataplaneDebugAgentRate returns dataplane.debug_agent.rate: the requests a second each of those users
 // may send to one cluster's data plane through one apiserver replica, 5 by default; 0 refuses them all.
 func GetDataplaneDebugAgentRate() float64 { return getFloat(dataplaneDebugAgentRate, 5) }

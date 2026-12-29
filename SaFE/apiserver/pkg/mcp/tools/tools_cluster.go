@@ -25,7 +25,23 @@ func clusterTools() []*mcpserver.MCPTool {
 		clusterLogs(),
 		clusterGPUStats(),
 		clusterStorageNodes(),
+		clusterOpsExec(),
 	}
+}
+
+func clusterOpsExec() *mcpserver.MCPTool {
+	return restTool("cluster_ops_exec",
+		"Run a read-only command on a cluster's data-plane master over SSH (kubectl get/describe/logs/top, autopilot). "+
+			"Autopilot on crusoe lives in namespace autopilot: prefer kubectl -n autopilot logs deploy/autopilot-provisioner|gateway|... --tail=200. "+
+			"--follow is refused. Only a trusted operations-agent client may call this; prefer before node_ops_exec.",
+		map[string]any{
+			"cluster_id":      prop("string", "Cluster ID"),
+			"command":         prop("string", "Allowlisted master command, e.g. kubectl -n autopilot logs deploy/autopilot-provisioner --tail=200"),
+			"timeout_seconds": prop("integer", "Timeout in seconds, 1–60, default 30"),
+		},
+		restCall{method: http.MethodPost, path: "/clusters/%s/ops-exec", pathArgs: []string{"cluster_id"},
+			required: []string{"cluster_id", "command"},
+			body:     []bodyField{{"command", "command"}, {"timeout_seconds", "timeoutSeconds"}}})
 }
 
 func clusterGPUStats() *mcpserver.MCPTool {
