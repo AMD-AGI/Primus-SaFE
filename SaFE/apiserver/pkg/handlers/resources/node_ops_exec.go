@@ -29,7 +29,7 @@ func (h *Handler) nodeOpsExec(c *gin.Context) (interface{}, error) {
 	if !opsAgentCallerAllowed(c) {
 		return nil, commonerrors.NewForbidden("only a trusted operations agent client may run commands on nodes")
 	}
-	command, timeout, err := parseOpsExecRequest(c, opsExecOnNode)
+	command, timeout, err := parseOpsExecRequest(c)
 	if err != nil {
 		return nil, err
 	}

@@ -5,10 +5,10 @@
 
 package view
 
-// OpsExecRequest is a read-only command the operations agent asks SaFE to run.
-// SaFE only filters and executes; the agent chooses the command.
+// OpsExecRequest is a command the operations agent asks SaFE to run over SSH.
+// SaFE executes it for a trusted client; which commands are appropriate is the agent's policy.
 type OpsExecRequest struct {
-	// Command must pass the server allowlist for the target (cluster master or node).
+	// Command is run as a single argv string with no shell. No shell metacharacters.
 	Command string `json:"command" binding:"required"`
 	// TimeoutSeconds caps how long the command may run; 1–60, default 30.
 	TimeoutSeconds int `json:"timeoutSeconds,omitempty"`

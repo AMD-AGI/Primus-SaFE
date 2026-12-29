@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/gin-gonic/gin"
@@ -46,29 +47,13 @@ func TestOpsAgentCallerAllowed(t *testing.T) {
 }
 
 func TestValidateOpsExecCommand(t *testing.T) {
-	assert.NoError(t, validateOpsExecCommand("uptime", opsExecOnNode))
-	assert.NoError(t, validateOpsExecCommand("journalctl -n 200 --no-pager", opsExecOnNode))
-	assert.NoError(t, validateOpsExecCommand("journalctl -u kubelet -n 100 --no-pager --since 1h ago", opsExecOnNode))
-	assert.NoError(t, validateOpsExecCommand("dmesg -T --level=err,warn", opsExecOnNode))
-	assert.NoError(t, validateOpsExecCommand("crictl logs abc123 --tail 100", opsExecOnNode))
-	assert.Error(t, validateOpsExecCommand("journalctl -f", opsExecOnNode))
-	assert.Error(t, validateOpsExecCommand("rm -rf /", opsExecOnNode))
-	assert.Error(t, validateOpsExecCommand("uptime; id", opsExecOnNode))
-
-	assert.NoError(t, validateOpsExecCommand("kubectl get nodes -o wide", opsExecOnMaster))
-	assert.NoError(t, validateOpsExecCommand("kubectl describe node worker-1", opsExecOnMaster))
-	assert.NoError(t, validateOpsExecCommand("kubectl get pods -n ws-1 -o wide", opsExecOnMaster))
-	assert.NoError(t, validateOpsExecCommand("kubectl logs -n ws-1 pod-1 --tail=200", opsExecOnMaster))
-	assert.NoError(t, validateOpsExecCommand("kubectl logs -n ws-1 pod-1 -c worker --since=1h", opsExecOnMaster))
-	assert.NoError(t, validateOpsExecCommand("kubectl -n autopilot logs deploy/autopilot-provisioner --tail=200", opsExecOnMaster))
-	assert.NoError(t, validateOpsExecCommand("kubectl -n autopilot logs -l app.kubernetes.io/name=autopilot-gateway --tail=100", opsExecOnMaster))
-	assert.NoError(t, validateOpsExecCommand("kubectl -n autopilot get pods -o wide", opsExecOnMaster))
-	assert.NoError(t, validateOpsExecCommand("autopilot status", opsExecOnMaster))
-	assert.Error(t, validateOpsExecCommand("kubectl logs -n ws-1 pod-1 -f", opsExecOnMaster))
-	assert.Error(t, validateOpsExecCommand("kubectl -n autopilot delete pod x", opsExecOnMaster))
-	assert.Error(t, validateOpsExecCommand("kubectl delete pod x", opsExecOnMaster))
-	assert.Error(t, validateOpsExecCommand("kubectl get nodes; rm -rf /", opsExecOnMaster))
-	assert.Error(t, validateOpsExecCommand("uptime", opsExecOnMaster), "host commands stay on the node allowlist")
+	assert.NoError(t, validateOpsExecCommand("uptime"))
+	assert.NoError(t, validateOpsExecCommand("kubectl -n autopilot logs deploy/autopilot-provisioner --tail=200"))
+	assert.NoError(t, validateOpsExecCommand("kubectl delete pod x"), "policy allowlists live in the operations agent, not SaFE")
+	assert.Error(t, validateOpsExecCommand(""))
+	assert.Error(t, validateOpsExecCommand("uptime; id"), "shell metacharacters are refused")
+	assert.Error(t, validateOpsExecCommand("echo `id`"))
+	assert.Error(t, validateOpsExecCommand(strings.Repeat("a", 513)), "over the length cap")
 }
 
 func TestNodeOpsExec_ForbiddenWithoutClient(t *testing.T) {
@@ -118,7 +103,7 @@ func TestNodeOpsExec_RejectsExternal(t *testing.T) {
 	assert.Equal(t, http.StatusForbidden, rsp.Code)
 }
 
-func TestNodeOpsExec_RejectsUnknownCommand(t *testing.T) {
+func TestNodeOpsExec_RejectsShellMetacharacters(t *testing.T) {
 	viper.Reset()
 	viper.Set("ops_agent.client_ids", []string{"svc-ops"})
 	port := int32(22)
@@ -129,7 +114,7 @@ func TestNodeOpsExec_RejectsUnknownCommand(t *testing.T) {
 	h, _ := newAdminHandlerWithObjects(node)
 	rsp := httptest.NewRecorder()
 	c, _ := gin.CreateTestContext(rsp)
-	body, _ := json.Marshal(view.OpsExecRequest{Command: "rm -rf /"})
+	body, _ := json.Marshal(view.OpsExecRequest{Command: "uptime; id"})
 	c.Request = httptest.NewRequest(http.MethodPost, "/", bytes.NewReader(body))
 	c.Request.Header.Set("Content-Type", "application/json")
 	c.Set(common.ActorClientId, "svc-ops")
