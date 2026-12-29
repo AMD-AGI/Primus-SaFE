@@ -196,20 +196,20 @@ func interactiveRoute(urlPath string) bool {
 // that upgrades into a shell reads nothing. A request is read-only when its method is
 // GET or HEAD and it is not Interactive, or when it is one of the two operations-agent
 // ops-read POSTs (the handler still refuses every caller that is not in
-// ops_agent.client_ids). Only the exact cluster and node routes count, so a catch-all
-// proxy path that ends in /ops-read is not treated as a read.
+// ops_agent.client_ids). Match the raw URL path as the router does (see ModelCall): do
+// not Clean, or a path with ".." under a catch-all proxy can look like /clusters/.../ops-read.
 func ReadOnly(r *http.Request) bool {
-	if r.Method == http.MethodPost && isOpsReadPath(path.Clean("/"+r.URL.Path)) {
+	if r.Method == http.MethodPost && isOpsReadPath(r.URL.Path) {
 		return true
 	}
 	return (r.Method == http.MethodGet || r.Method == http.MethodHead) && !Interactive(r)
 }
 
-// isOpsReadPath reports whether cleaned is /api/v1/clusters/<name>/ops-read or
-// /api/v1/nodes/<name>/ops-read (exactly five segments after the leading slash).
-func isOpsReadPath(cleaned string) bool {
-	segs := strings.Split(strings.TrimPrefix(cleaned, "/"), "/")
-	if len(segs) != 5 || segs[0] != "api" || segs[1] != "v1" || segs[3] == "" || segs[4] != "ops-read" {
+// isOpsReadPath reports whether path is exactly /api/v1/clusters/<name>/ops-read or
+// /api/v1/nodes/<name>/ops-read (five segments, no dot-segments).
+func isOpsReadPath(p string) bool {
+	segs := strings.Split(strings.TrimPrefix(p, "/"), "/")
+	if len(segs) != 5 || segs[0] != "api" || segs[1] != "v1" || segs[3] == "" || segs[3] == "." || segs[3] == ".." || segs[4] != "ops-read" {
 		return false
 	}
 	return segs[2] == "clusters" || segs[2] == "nodes"

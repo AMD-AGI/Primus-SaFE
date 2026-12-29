@@ -46,9 +46,6 @@ const (
 	opsReadOnNode
 )
 
-// Shell metacharacters that would let a command escape the allowlist into a shell pipeline.
-const opsReadShellMeta = ";|&`$()<>\n\r\\"
-
 // nodeOpsReadExact is the exact host commands allowed on a managed worker (or master as host).
 var nodeOpsReadExact = map[string]struct{}{
 	"uname -a":                    {},
@@ -66,20 +63,6 @@ var nodeOpsReadExact = map[string]struct{}{
 	"rocm-smi":                    {},
 	"crictl ps":                   {},
 	"crictl ps -a":                {},
-}
-
-// nodeOpsReadPrefixes allows parameterized read-only log commands on a managed node.
-var nodeOpsReadPrefixes = []string{
-	"journalctl ",
-	"dmesg ",
-	"crictl logs ",
-}
-
-// Forbidden fragments inside an otherwise prefix-matched node log command.
-var nodeOpsReadDeniedTokens = []string{
-	" --vacuum", " --rotate", " --flush", " --sync",
-	" -f ", " --follow", // follow streams until timeout; prefer a bounded -n / --since
-	" --user-unit=", // keep to host/system journals for ops diagnosis
 }
 
 // masterOpsReadExact is the short fixed list for data-plane master diagnosis.
@@ -104,23 +87,54 @@ var masterOpsReadExact = map[string]struct{}{
 // masterKubectlVerbs are the only kubectl verbs ops-read may run on a master.
 var masterKubectlVerbs = map[string]struct{}{
 	"get": {}, "describe": {}, "logs": {}, "top": {}, "explain": {},
-	"api-resources": {}, "api-versions": {}, "version": {}, "cluster-info": {},
+	"api-resources": {}, "api-versions": {}, "version": {},
 }
 
-// Forbidden token fragments inside an otherwise accepted kubectl command.
-var masterOpsReadDeniedTokens = []string{
-	" apply", " create", " delete", " edit", " patch", " replace", " scale",
-	" rollout", " cordon", " uncordon", " drain", " taint", " label ", " annotate ",
-	" exec", " attach", " cp ", " run ", " auth can-i",
-	"--kubeconfig", "--token", "--as=", "--as-group",
-	" -f ", " --follow", // prefer --tail / --since for bounded log reads
-}
-
-// kubectlGlobalFlagsTakingValue are kubectl flags that may appear before the verb and consume the next token.
+// kubectlGlobalFlagsTakingValue are the only global flags allowed before the verb; each consumes a value.
 var kubectlGlobalFlagsTakingValue = map[string]struct{}{
 	"-n": {}, "--namespace": {}, "-l": {}, "--selector": {},
-	"-o": {}, "--output": {}, "--context": {}, "--cluster": {}, "--user": {},
-	"--request-timeout": {}, "--v": {},
+	"-o": {}, "--output": {}, "--request-timeout": {}, "-v": {}, "--v": {},
+}
+
+// kubectlGlobalFlagsBare are boolean global flags allowed before the verb.
+var kubectlGlobalFlagsBare = map[string]struct{}{
+	"-A": {}, "--all-namespaces": {},
+}
+
+// kubectlOutputFormats are the only -o/--output values ops-read may request.
+var kubectlOutputFormats = map[string]struct{}{
+	"wide": {}, "yaml": {}, "json": {}, "name": {},
+}
+
+// kubectlResourcesDenied must never be the get/describe target (admin kubeconfig can dump them).
+var kubectlResourcesDenied = map[string]struct{}{
+	"secrets": {}, "secret": {}, "serviceaccounts": {}, "serviceaccount": {}, "sa": {},
+}
+
+// journalctlFlagsTakingValue / journalctlFlagsBare are the only flags allowed after journalctl.
+var journalctlFlagsTakingValue = map[string]struct{}{
+	"-n": {}, "--lines": {}, "-u": {}, "--unit": {}, "--since": {}, "--until": {},
+	"-b": {}, "--boot": {}, "-p": {}, "--priority": {}, "-t": {}, "--identifier": {},
+	"-o": {}, "--output": {}, "--grep": {},
+}
+var journalctlFlagsBare = map[string]struct{}{
+	"--no-pager": {}, "-k": {}, "--dmesg": {}, "-r": {}, "--reverse": {},
+}
+
+// dmesgFlagsTakingValue / dmesgFlagsBare are the only flags allowed after dmesg.
+var dmesgFlagsTakingValue = map[string]struct{}{
+	"--level": {}, "-l": {}, "--facility": {}, "--color": {},
+}
+var dmesgFlagsBare = map[string]struct{}{
+	"-T": {}, "--ctime": {}, "-H": {}, "--human": {}, "-x": {}, "--decode": {}, "-k": {},
+}
+
+// crictlLogsFlagsTakingValue are the only flags allowed after crictl logs <id>.
+var crictlLogsFlagsTakingValue = map[string]struct{}{
+	"--tail": {}, "--since": {},
+}
+var crictlLogsFlagsBare = map[string]struct{}{
+	"--timestamps": {},
 }
 
 // opsReadRunner runs one command through SSH. Tests replace it.
@@ -202,40 +216,34 @@ func validateOpsReadCommand(command string, kind opsReadKind) error {
 	if len(command) > opsReadMaxCommandLen {
 		return commonerrors.NewBadRequest("command is too long")
 	}
-	if strings.ContainsAny(command, opsReadShellMeta) {
-		return commonerrors.NewBadRequest("command must not contain shell metacharacters")
-	}
-	for _, r := range command {
-		if unicode.IsControl(r) {
-			return commonerrors.NewBadRequest("command must not contain control characters")
-		}
+	if err := opsReadCharsetOK(command); err != nil {
+		return err
 	}
 	switch kind {
 	case opsReadOnNode:
 		if _, ok := nodeOpsReadExact[command]; ok {
 			return nil
 		}
-		for _, p := range nodeOpsReadPrefixes {
-			if strings.HasPrefix(command, p) {
-				if err := denyOpsReadTokens(command, nodeOpsReadDeniedTokens, "command uses a disallowed journal/log flag"); err != nil {
-					return err
-				}
-				return nil
-			}
+		fields := strings.Fields(command)
+		if len(fields) == 0 {
+			return commonerrors.NewBadRequest("command is not on the node read-only allowlist")
 		}
-		return commonerrors.NewBadRequest("command is not on the node read-only allowlist")
+		switch fields[0] {
+		case "journalctl":
+			return validateFlagAllowlist(fields[1:], journalctlFlagsTakingValue, journalctlFlagsBare, false)
+		case "dmesg":
+			return validateFlagAllowlist(fields[1:], dmesgFlagsTakingValue, dmesgFlagsBare, false)
+		case "crictl":
+			return validateCrictlLogs(fields)
+		default:
+			return commonerrors.NewBadRequest("command is not on the node read-only allowlist")
+		}
 	case opsReadOnMaster:
 		if _, ok := masterOpsReadExact[command]; ok {
 			return nil
 		}
 		if strings.HasPrefix(command, "kubectl ") {
-			if !kubectlReadOnlyVerb(command) {
-				return commonerrors.NewBadRequest("command is not on the master read-only allowlist")
-			}
-			if err := denyOpsReadTokens(command, masterOpsReadDeniedTokens, "command uses a disallowed kubectl verb or flag"); err != nil {
-				return err
-			}
-			return nil
+			return validateKubectlOpsRead(command)
 		}
 		return commonerrors.NewBadRequest("command is not on the master read-only allowlist")
 	default:
@@ -243,39 +251,260 @@ func validateOpsReadCommand(command string, kind opsReadKind) error {
 	}
 }
 
-// kubectlReadOnlyVerb reports whether a kubectl command's first verb is an allowed read-only one.
-// Global flags such as -n/--namespace may appear before the verb (kubectl -n autopilot logs ...).
-func kubectlReadOnlyVerb(command string) bool {
-	fields := strings.Fields(command)
-	if len(fields) < 2 || fields[0] != "kubectl" {
-		return false
-	}
-	for i := 1; i < len(fields); i++ {
-		f := fields[i]
-		if _, ok := masterKubectlVerbs[f]; ok {
-			return true
+// opsReadCharsetOK refuses shell metacharacters, quotes, globs, and anything outside a
+// conservative token set so the remote login shell cannot rewrite the allowlisted argv.
+func opsReadCharsetOK(command string) error {
+	for _, r := range command {
+		if unicode.IsLetter(r) || unicode.IsDigit(r) {
+			continue
 		}
-		if strings.HasPrefix(f, "-") {
-			name, _, hasEq := strings.Cut(f, "=")
-			if hasEq {
+		switch r {
+		case ' ', '-', '_', '.', '/', ':', '=', ',', '+', '@', '%':
+			continue
+		default:
+			if unicode.IsControl(r) {
+				return commonerrors.NewBadRequest("command must not contain control characters")
+			}
+			return commonerrors.NewBadRequest("command must not contain shell metacharacters")
+		}
+	}
+	return nil
+}
+
+// validateFlagAllowlist accepts only known flags (and optional values). When allowPositional
+// is false, every non-flag token is refused.
+func validateFlagAllowlist(args []string, takingValue, bare map[string]struct{}, allowPositional bool) error {
+	for i := 0; i < len(args); i++ {
+		f := args[i]
+		if !strings.HasPrefix(f, "-") {
+			if allowPositional {
 				continue
 			}
-			if _, takes := kubectlGlobalFlagsTakingValue[name]; takes {
-				i++ // skip the value token
+			return commonerrors.NewBadRequest("command uses a disallowed argument")
+		}
+		name, val, hasEq := strings.Cut(f, "=")
+		if _, ok := bare[name]; ok {
+			if hasEq {
+				return commonerrors.NewBadRequest("command uses a disallowed journal/log flag")
 			}
 			continue
 		}
-		return false
+		if _, ok := takingValue[name]; !ok {
+			return commonerrors.NewBadRequest("command uses a disallowed journal/log flag")
+		}
+		if hasEq {
+			if strings.TrimSpace(val) == "" {
+				return commonerrors.NewBadRequest("command uses a disallowed journal/log flag")
+			}
+			continue
+		}
+		i++
+		if i >= len(args) || strings.HasPrefix(args[i], "-") {
+			return commonerrors.NewBadRequest("command uses a disallowed journal/log flag")
+		}
 	}
-	return false
+	return nil
 }
 
-// denyOpsReadTokens refuses a command when a denied fragment appears (padded so edge tokens match).
-func denyOpsReadTokens(command string, denied []string, message string) error {
-	lower := " " + strings.ToLower(command) + " "
-	for _, d := range denied {
-		if strings.Contains(lower, d) {
-			return commonerrors.NewBadRequest(message)
+// validateCrictlLogs allows only: crictl logs <id> [allowed flags].
+func validateCrictlLogs(fields []string) error {
+	if len(fields) < 3 || fields[1] != "logs" {
+		return commonerrors.NewBadRequest("command is not on the node read-only allowlist")
+	}
+	if strings.HasPrefix(fields[2], "-") {
+		return commonerrors.NewBadRequest("command is not on the node read-only allowlist")
+	}
+	return validateFlagAllowlist(fields[3:], crictlLogsFlagsTakingValue, crictlLogsFlagsBare, false)
+}
+
+// validateKubectlOpsRead accepts read-only kubectl with an explicit flag allowlist.
+// Unknown flags before the verb are refused (they must not swallow the verb as a value).
+func validateKubectlOpsRead(command string) error {
+	fields := strings.Fields(command)
+	if len(fields) < 2 || fields[0] != "kubectl" {
+		return commonerrors.NewBadRequest("command is not on the master read-only allowlist")
+	}
+	i := 1
+	for i < len(fields) {
+		f := fields[i]
+		if _, ok := masterKubectlVerbs[f]; ok {
+			break
+		}
+		if !strings.HasPrefix(f, "-") {
+			return commonerrors.NewBadRequest("command is not on the master read-only allowlist")
+		}
+		name, val, hasEq := strings.Cut(f, "=")
+		if _, ok := kubectlGlobalFlagsBare[name]; ok {
+			if hasEq {
+				return commonerrors.NewBadRequest("command uses a disallowed kubectl verb or flag")
+			}
+			i++
+			continue
+		}
+		if _, ok := kubectlGlobalFlagsTakingValue[name]; !ok {
+			return commonerrors.NewBadRequest("command uses a disallowed kubectl verb or flag")
+		}
+		var out string
+		if hasEq {
+			out = val
+		} else {
+			i++
+			if i >= len(fields) || strings.HasPrefix(fields[i], "-") {
+				return commonerrors.NewBadRequest("command uses a disallowed kubectl verb or flag")
+			}
+			out = fields[i]
+		}
+		if name == "-o" || name == "--output" {
+			if err := kubectlOutputOK(out); err != nil {
+				return err
+			}
+		}
+		i++
+	}
+	if i >= len(fields) {
+		return commonerrors.NewBadRequest("command is not on the master read-only allowlist")
+	}
+	verb := fields[i]
+	rest := fields[i+1:]
+	switch verb {
+	case "get", "describe":
+		return validateKubectlGetDescribe(rest)
+	case "logs":
+		return validateKubectlLogs(rest)
+	case "top", "explain", "api-resources", "api-versions", "version":
+		return validateKubectlSimpleRead(rest)
+	default:
+		return commonerrors.NewBadRequest("command is not on the master read-only allowlist")
+	}
+}
+
+func kubectlOutputOK(v string) error {
+	if _, ok := kubectlOutputFormats[v]; ok {
+		return nil
+	}
+	return commonerrors.NewBadRequest("command uses a disallowed kubectl verb or flag")
+}
+
+func validateKubectlGetDescribe(args []string) error {
+	seenResource := false
+	for i := 0; i < len(args); i++ {
+		f := args[i]
+		if strings.HasPrefix(f, "-") {
+			name, val, hasEq := strings.Cut(f, "=")
+			switch name {
+			case "-n", "--namespace", "-l", "--selector", "--sort-by", "--field-selector",
+				"--request-timeout", "-v", "--v", "--api-group":
+				if !hasEq {
+					i++
+					if i >= len(args) || strings.HasPrefix(args[i], "-") {
+						return commonerrors.NewBadRequest("command uses a disallowed kubectl verb or flag")
+					}
+				}
+			case "-o", "--output":
+				out := val
+				if !hasEq {
+					i++
+					if i >= len(args) || strings.HasPrefix(args[i], "-") {
+						return commonerrors.NewBadRequest("command uses a disallowed kubectl verb or flag")
+					}
+					out = args[i]
+				}
+				if err := kubectlOutputOK(out); err != nil {
+					return err
+				}
+			case "-A", "--all-namespaces", "-w", "--watch", "--show-labels", "--ignore-not-found":
+				if hasEq {
+					return commonerrors.NewBadRequest("command uses a disallowed kubectl verb or flag")
+				}
+				if name == "-w" || name == "--watch" {
+					return commonerrors.NewBadRequest("command uses a disallowed kubectl verb or flag")
+				}
+			default:
+				return commonerrors.NewBadRequest("command uses a disallowed kubectl verb or flag")
+			}
+			continue
+		}
+		resource := strings.SplitN(f, "/", 2)[0]
+		resource = strings.ToLower(resource)
+		if !seenResource {
+			if _, denied := kubectlResourcesDenied[resource]; denied {
+				return commonerrors.NewBadRequest("command uses a disallowed kubectl verb or flag")
+			}
+			seenResource = true
+		}
+	}
+	return nil
+}
+
+func validateKubectlLogs(args []string) error {
+	for i := 0; i < len(args); i++ {
+		f := args[i]
+		if !strings.HasPrefix(f, "-") {
+			continue
+		}
+		name, _, hasEq := strings.Cut(f, "=")
+		switch name {
+		case "-n", "--namespace", "-c", "--container", "--tail", "--since", "--since-time",
+			"--limit-bytes", "-l", "--selector", "--request-timeout", "-v", "--v":
+			if !hasEq {
+				i++
+				if i >= len(args) || strings.HasPrefix(args[i], "-") {
+					return commonerrors.NewBadRequest("command uses a disallowed kubectl verb or flag")
+				}
+			}
+		case "--timestamps", "--prefix", "--all-containers", "-p", "--previous":
+			if hasEq {
+				return commonerrors.NewBadRequest("command uses a disallowed kubectl verb or flag")
+			}
+		case "-f", "--follow":
+			return commonerrors.NewBadRequest("command uses a disallowed kubectl verb or flag")
+		default:
+			return commonerrors.NewBadRequest("command uses a disallowed kubectl verb or flag")
+		}
+	}
+	return nil
+}
+
+func validateKubectlSimpleRead(args []string) error {
+	for i := 0; i < len(args); i++ {
+		f := args[i]
+		if !strings.HasPrefix(f, "-") {
+			continue
+		}
+		name, val, hasEq := strings.Cut(f, "=")
+		switch name {
+		case "-n", "--namespace", "--api-group", "--request-timeout", "-v", "--v", "--client":
+			if !hasEq {
+				i++
+				if i >= len(args) || strings.HasPrefix(args[i], "-") {
+					return commonerrors.NewBadRequest("command uses a disallowed kubectl verb or flag")
+				}
+			}
+		case "-o", "--output":
+			out := val
+			if !hasEq {
+				i++
+				if i >= len(args) || strings.HasPrefix(args[i], "-") {
+					return commonerrors.NewBadRequest("command uses a disallowed kubectl verb or flag")
+				}
+				out = args[i]
+			}
+			if err := kubectlOutputOK(out); err != nil {
+				return err
+			}
+		case "-A", "--all-namespaces", "--client=false", "--client=true":
+			// --client=false is a single token when Fields keeps it; also allow bare forms above.
+			if name == "-A" || name == "--all-namespaces" {
+				if hasEq {
+					return commonerrors.NewBadRequest("command uses a disallowed kubectl verb or flag")
+				}
+			}
+		default:
+			// kubectl version --client=false arrives as one token "--client=false"
+			if strings.HasPrefix(name, "--client") {
+				continue
+			}
+			return commonerrors.NewBadRequest("command uses a disallowed kubectl verb or flag")
 		}
 	}
 	return nil
