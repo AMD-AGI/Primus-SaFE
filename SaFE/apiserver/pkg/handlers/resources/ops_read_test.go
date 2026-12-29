@@ -128,10 +128,13 @@ func TestValidateOpsReadCommand(t *testing.T) {
 		"kubectl -v 9 get pods -A",
 		"kubectl logs -n x pod-1 --v=9",
 		"kubectl top pods -v=9",
+		"kubectl version --client-key=x",
+		"kubectl version --client-certificate x",
 	} {
 		assert.Error(t, validateOpsReadCommand(command, opsReadOnMaster), command)
 	}
 	for _, command := range []string{
+		"kubectl version --client",
 		"kubectl get pods,events -n x",
 		"kubectl get pod/a deploy/b -n x -o wide",
 		"kubectl get pods a b -n x",

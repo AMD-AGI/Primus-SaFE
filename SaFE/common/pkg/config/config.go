@@ -1369,7 +1369,7 @@ func GetDataplaneDebugAgentUsers() []string {
 	return getStringSlice(dataplaneDebugAgentUsers, nil)
 }
 
-// GetOpsAgentClientIds returns ops_agent.client_ids: the identity client ids (or the service subject) that
+// GetOpsAgentClientIds returns ops_agent.client_ids: the identity client ids that
 // may call POST /clusters/{id}/ops-read and POST /nodes/{id}/ops-read. Exact match, no wildcards.
 // Empty by default, and then nobody may.
 func GetOpsAgentClientIds() []string {

@@ -631,9 +631,12 @@ func validateKubectlSimpleRead(args []string) error {
 		if !strings.HasPrefix(f, "-") {
 			continue
 		}
+		if f == "--client" || f == "--client=true" || f == "--client=false" {
+			continue
+		}
 		name, val, hasEq := strings.Cut(f, "=")
 		switch name {
-		case "-n", "--namespace", "--api-group", "--request-timeout", "--client":
+		case "-n", "--namespace", "--api-group", "--request-timeout":
 			if !hasEq {
 				i++
 				if i >= len(args) || strings.HasPrefix(args[i], "-") {
@@ -652,18 +655,11 @@ func validateKubectlSimpleRead(args []string) error {
 			if err := kubectlOutputOK(out); err != nil {
 				return err
 			}
-		case "-A", "--all-namespaces", "--client=false", "--client=true":
-			// --client=false is a single token when Fields keeps it; also allow bare forms above.
-			if name == "-A" || name == "--all-namespaces" {
-				if hasEq {
-					return commonerrors.NewBadRequest("command uses a disallowed kubectl verb or flag")
-				}
+		case "-A", "--all-namespaces":
+			if hasEq {
+				return commonerrors.NewBadRequest("command uses a disallowed kubectl verb or flag")
 			}
 		default:
-			// kubectl version --client=false arrives as one token "--client=false"
-			if strings.HasPrefix(name, "--client") {
-				continue
-			}
 			return commonerrors.NewBadRequest("command uses a disallowed kubectl verb or flag")
 		}
 	}
