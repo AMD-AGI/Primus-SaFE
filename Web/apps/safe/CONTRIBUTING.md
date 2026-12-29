@@ -66,6 +66,19 @@ Before you begin, ensure you have:
    npm run dev
    ```
 
+6. **Point the dev server at a deployment** (optional)
+
+   The dev server proxies to an apiserver at `http://localhost:8088`. To use a deployment
+   instead, put its address in `.env.local`, which git ignores:
+   ```bash
+   PROXY_API_TARGET=https://global.primus-safe.amd.com
+   PROXY_SAFE_API_KEY=ak-...
+   ```
+   A sign-in cannot complete on `localhost`: the identity provider sends you back to the
+   deployment's own address. With `PROXY_SAFE_API_KEY` set to one of your API keys, the dev
+   server signs the console's requests in with it, so the console opens signed in as you. The
+   key stays in the dev server, and only requests from this machine are signed.
+
 ## Development Workflow
 
 ### Making Changes
