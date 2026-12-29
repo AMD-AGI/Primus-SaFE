@@ -26,13 +26,12 @@ func nodeTools() []*mcpserver.MCPTool {
 
 func nodeOpsExec() *mcpserver.MCPTool {
 	return restTool("node_ops_exec",
-		"Run a read-only host command on a managed node over SSH, jumping through the cluster control-plane node. "+
+		"Run a host command on a managed node over SSH, jumping through the cluster control-plane node. "+
 			"Only a trusted operations-agent client may call this; ordinary users and external lifecycle nodes are refused. "+
-			"Prefer cluster_ops_exec for kubectl/autopilot. Host commands must be allowlisted "+
-			"(uptime, ip -br link, journalctl/dmesg/crictl logs with a bounded -n/--tail, not --follow).",
+			"SaFE executes the command as given (no shell); which commands to send is the caller's policy. Prefer cluster_ops_exec first.",
 		map[string]any{
 			"node_id":         prop("string", "Node ID"),
-			"command":         prop("string", "Allowlisted host or log command"),
+			"command":         prop("string", "Command to run on the node, e.g. journalctl -u kubelet -n 100 --no-pager"),
 			"timeout_seconds": prop("integer", "Timeout in seconds, 1–60, default 30"),
 		},
 		restCall{method: http.MethodPost, path: "/nodes/%s/ops-exec", pathArgs: []string{"node_id"},

@@ -61,33 +61,13 @@ func TestOpsExecCommandSummary(t *testing.T) {
 }
 
 func TestValidateOpsExecCommand(t *testing.T) {
-	assert.NoError(t, validateOpsExecCommand("uptime", opsExecOnNode))
-	assert.NoError(t, validateOpsExecCommand("journalctl -n 200 --no-pager", opsExecOnNode))
-	assert.NoError(t, validateOpsExecCommand("journalctl -u kubelet -n 100 --no-pager --since 1h ago", opsExecOnNode))
-	assert.NoError(t, validateOpsExecCommand("dmesg -T --level=err,warn", opsExecOnNode))
-	assert.NoError(t, validateOpsExecCommand("crictl logs abc123 --tail 100", opsExecOnNode))
-	assert.Error(t, validateOpsExecCommand("journalctl -f", opsExecOnNode))
-	assert.Error(t, validateOpsExecCommand("rm -rf /", opsExecOnNode))
-	assert.Error(t, validateOpsExecCommand("reboot", opsExecOnNode))
-	assert.Error(t, validateOpsExecCommand("uptime; id", opsExecOnNode))
-
-	assert.NoError(t, validateOpsExecCommand("kubectl get nodes -o wide", opsExecOnMaster))
-	assert.NoError(t, validateOpsExecCommand("kubectl describe node worker-1", opsExecOnMaster))
-	assert.NoError(t, validateOpsExecCommand("kubectl get pods -n ws-1 -o wide", opsExecOnMaster))
-	assert.NoError(t, validateOpsExecCommand("kubectl logs -n ws-1 pod-1 --tail=200", opsExecOnMaster))
-	assert.NoError(t, validateOpsExecCommand("kubectl logs -n ws-1 pod-1 -c worker --since=1h", opsExecOnMaster))
-	assert.NoError(t, validateOpsExecCommand("kubectl -n autopilot logs deploy/autopilot-provisioner --tail=200", opsExecOnMaster))
-	assert.NoError(t, validateOpsExecCommand("kubectl -n autopilot logs -l app.kubernetes.io/name=autopilot-gateway --tail=100", opsExecOnMaster))
-	assert.NoError(t, validateOpsExecCommand("kubectl -n autopilot get pods -o wide", opsExecOnMaster))
-	assert.NoError(t, validateOpsExecCommand("autopilot status", opsExecOnMaster))
-	assert.Error(t, validateOpsExecCommand("autopilot apply something", opsExecOnMaster), "autopilot is exact-only")
-	assert.Error(t, validateOpsExecCommand("kubectl logs -n ws-1 pod-1 -f", opsExecOnMaster))
-	assert.Error(t, validateOpsExecCommand("kubectl -n autopilot delete pod x", opsExecOnMaster))
-	assert.Error(t, validateOpsExecCommand("kubectl delete pod x", opsExecOnMaster))
-	assert.Error(t, validateOpsExecCommand("kubectl get nodes; rm -rf /", opsExecOnMaster))
-	assert.Error(t, validateOpsExecCommand("uptime", opsExecOnMaster), "host commands stay on the node allowlist")
-	assert.Error(t, validateOpsExecCommand("", opsExecOnNode))
-	assert.Error(t, validateOpsExecCommand(strings.Repeat("a", 513), opsExecOnNode), "over the length cap")
+	assert.NoError(t, validateOpsExecCommand("uptime"))
+	assert.NoError(t, validateOpsExecCommand("kubectl -n autopilot logs deploy/autopilot-provisioner --tail=200"))
+	assert.NoError(t, validateOpsExecCommand("kubectl delete pod x"), "policy allowlists live in the operations agent, not SaFE")
+	assert.Error(t, validateOpsExecCommand(""))
+	assert.Error(t, validateOpsExecCommand("uptime; id"), "shell metacharacters are refused")
+	assert.Error(t, validateOpsExecCommand("echo `id`"))
+	assert.Error(t, validateOpsExecCommand(strings.Repeat("a", 513)), "over the length cap")
 }
 
 func TestNodeOpsExec_ForbiddenWithoutClient(t *testing.T) {

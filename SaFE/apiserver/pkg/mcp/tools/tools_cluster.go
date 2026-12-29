@@ -32,12 +32,11 @@ func clusterTools() []*mcpserver.MCPTool {
 
 func clusterOpsExec() *mcpserver.MCPTool {
 	return restTool("cluster_ops_exec",
-		"Run a read-only command on a cluster's data-plane master over SSH (kubectl get/describe/logs/top, autopilot). "+
-			"Autopilot on crusoe lives in namespace autopilot: prefer kubectl -n autopilot logs deploy/autopilot-provisioner|gateway|... --tail=200. "+
-			"--follow is refused. Only a trusted operations-agent client may call this; prefer before node_ops_exec.",
+		"Run a command on a cluster's data-plane master over SSH. Only a trusted operations-agent client may call this. "+
+			"SaFE executes the command as given (no shell); which commands to send is the caller's policy. Prefer before node_ops_exec.",
 		map[string]any{
 			"cluster_id":      prop("string", "Cluster ID"),
-			"command":         prop("string", "Allowlisted master command, e.g. kubectl -n autopilot logs deploy/autopilot-provisioner --tail=200"),
+			"command":         prop("string", "Command to run on the master, e.g. kubectl -n autopilot logs deploy/autopilot-provisioner --tail=200"),
 			"timeout_seconds": prop("integer", "Timeout in seconds, 1–60, default 30"),
 		},
 		restCall{method: http.MethodPost, path: "/clusters/%s/ops-exec", pathArgs: []string{"cluster_id"},
