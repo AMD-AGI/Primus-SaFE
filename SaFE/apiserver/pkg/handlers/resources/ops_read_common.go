@@ -169,14 +169,14 @@ var opsReadRunner = runOpsReadSSH
 // via client to the requests of the operations agent.
 func opsAgentCallerAllowed(c *gin.Context) bool {
 	agents := commonconfig.GetOpsAgentClientIds()
-	current := strings.TrimSpace(c.GetString(common.VerifiedActorClient))
+	current := c.GetString(common.VerifiedActorClient)
 	if current == "" {
 		return false
 	}
 	if slices.Contains(agents, current) {
 		return true
 	}
-	prior := strings.TrimSpace(c.GetString(common.PriorActor))
+	prior := c.GetString(common.PriorActor)
 	return prior != "" && slices.Contains(commonconfig.GetOpsAgentViaClientIds(), current) && slices.Contains(agents, prior)
 }
 
@@ -199,8 +199,8 @@ func (h *Handler) authorizeOpsRead(c *gin.Context) error {
 // opsAgentCallerID names the caller in the logs: the client, and the one it passes the request on for. The audit
 // record of the request has the same user and token id.
 func opsAgentCallerID(c *gin.Context) string {
-	current := strings.TrimSpace(c.GetString(common.VerifiedActorClient))
-	if prior := strings.TrimSpace(c.GetString(common.PriorActor)); prior != "" {
+	current := c.GetString(common.VerifiedActorClient)
+	if prior := c.GetString(common.PriorActor); prior != "" {
 		return prior + " via " + current
 	}
 	return current

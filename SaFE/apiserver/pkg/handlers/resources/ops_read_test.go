@@ -65,6 +65,7 @@ func TestOpsAgentCallerAllowed_Via(t *testing.T) {
 		"a listed client for another client":      {[]string{"svc-claw"}, "svc-claw", "svc-other", false},
 		"the agent through a client not listed":   {[]string{"svc-claw"}, "svc-other", "svc-ops", false},
 		"no client is listed":                     {nil, "svc-claw", "svc-ops", false},
+		"an id with a space is another id":        {[]string{"svc-claw"}, "svc-claw", " svc-ops ", false},
 		"the client is not verified":              {[]string{"svc-claw"}, "", "svc-ops", false},
 		"a listed client is not itself the agent": {[]string{"svc-claw"}, "svc-claw", "svc-claw", false},
 	} {

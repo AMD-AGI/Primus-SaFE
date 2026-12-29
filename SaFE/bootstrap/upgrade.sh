@@ -1207,8 +1207,10 @@ resolve_ops_agent_clients() {
   fi
   if ! OPS_AGENT_CLIENTS=$(jq -c --argjson ids "${ops_agent_client_ids:-null}" --argjson via "${ops_agent_via_client_ids:-null}" '
       def clients: if type == "string" then [split(",")[] | gsub("^\\s+|\\s+$"; "") | select(length > 0)] else . // [] end;
-      {client_ids: ($ids // (.ops_agent.client_ids | clients)), via_client_ids: ($via // (.ops_agent.via_client_ids | clients))}
-      | select(any(.[]; length > 0))' <<<"$live"); then
+      def kept($k): .ops_agent[$k] | clients | select(length > 0) | {($k): .};
+      (if $ids then {client_ids: $ids} else kept("client_ids") // {} end)
+      + (if $via then {via_client_ids: $via} else kept("via_client_ids") // {} end)
+      | select(length > 0)' <<<"$live"); then
     echo "Error: cannot read ops_agent from the values of release $chart_name" >&2
     return 1
   fi
