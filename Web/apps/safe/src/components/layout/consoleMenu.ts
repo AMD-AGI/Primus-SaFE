@@ -1,7 +1,16 @@
 // The console's sidebar menu: every page a person may open, sorted into the User view, where
 // everyone works, and the Admin view, where the platform and its workspaces are run.
 import { computed, ref, watch, type Component } from 'vue'
-import { Coin, DocumentChecked, House, Tickets } from '@element-plus/icons-vue'
+import {
+  Coin,
+  DocumentChecked,
+  Guide,
+  House,
+  Key,
+  MoreFilled,
+  Setting,
+  Tickets,
+} from '@element-plus/icons-vue'
 import { useUserStore } from '@/stores/user'
 import { useWorkspaceStore } from '@/stores/workspace'
 import { postTrainingIsOn } from '@/services/postTraining'
@@ -30,6 +39,8 @@ export interface MenuSection {
   index: string
   title?: string
   items: MenuEntry[]
+  // Pages of the view that are opened from the Homepage's cards or the user card, not the menu.
+  outside?: 'homepage' | 'account'
 }
 
 export type ConsoleMenu = Record<ConsoleView, MenuSection[]>
@@ -44,10 +55,17 @@ const pagesOf = (sections: MenuSection[]): string[] =>
 
 const lists = (sections: MenuSection[], path: string) => pagesOf(sections).includes(path)
 
-// The view a page opens in. A page both views list stays in the current one; a page neither lists,
-// such as a detail page, keeps the view it was opened from.
+export const inMenu = (sections: MenuSection[]) => sections.filter((s) => !s.outside)
+
+export const accountPages = (sections: MenuSection[]): MenuEntry[] =>
+  sections.find((s) => s.outside === 'account')?.items ?? []
+
+// The view a page opens in. A page both views list stays in the current one, and so does a page of
+// the user card, which both views show; a page neither lists, such as a detail page, keeps the view
+// it was opened from.
 export function viewOfPage(menuPath: string, current: ConsoleView, menu: ConsoleMenu): ConsoleView {
-  if (lists(menu[current], menuPath)) return current
+  const fromUserCard = accountPages(menu.user).some((e) => entryPath(e.index) === menuPath)
+  if (fromUserCard || lists(menu[current], menuPath)) return current
   const other: ConsoleView = current === 'user' ? 'admin' : 'user'
   return lists(menu[other], menuPath) ? other : current
 }
@@ -96,9 +114,53 @@ const visible = (items: MenuEntry[]): MenuEntry[] =>
     return children.length ? [{ ...item, children }] : []
   })
 
-const section = (index: string, title: string | undefined, items: MenuEntry[]): MenuSection[] => {
+const section = (
+  index: string,
+  title: string | undefined,
+  items: MenuEntry[],
+  outside?: MenuSection['outside'],
+): MenuSection[] => {
   const shown = visible(items)
-  return shown.length ? [{ index, title, items: shown }] : []
+  return shown.length ? [{ index, title, items: shown, ...(outside ? { outside } : {}) }] : []
+}
+
+// For each function the workspace turns on, the page that stands for it is at first sight, so a
+// workspace kept for CICD finds CICD there however rarely other workspaces use it. The other pages
+// of Infer, Training and Ray wait in More, and a page whose function is off is left out.
+function workloadEntries(can: (scope: ScopesKeys) => boolean): MenuEntry[] {
+  const kind = (index: string, name: string, scope: ScopesKeys, icon: MenuEntry['icon']) => ({
+    index,
+    name,
+    canAccess: can(scope),
+    tooltip: `${name} has been disabled by the administrator.`,
+    icon,
+  })
+  return [
+    kind('/infer', 'Deployment', 'Infer', menuIcons.deployment),
+    { ...kind('/training', 'PyTorch', 'Train', menuIcons.pytorch), dataTour: 'menu-training' },
+    {
+      ...kind('/authoring', 'Authoring', 'Authoring', menuIcons.authoring),
+      dataTour: 'menu-authoring',
+    },
+    kind('/sandbox-workload', 'Sandbox', 'Sandbox', menuIcons.sandbox),
+    kind('/cicd', 'CICD', 'CICD', menuIcons.cicd),
+    // No workspace turns these off.
+    { index: '/preflight/ws', name: 'Bench', icon: menuIcons.preflight },
+    { index: '/download', name: 'Datasync', icon: menuIcons.download },
+    {
+      index: 'workloads-more',
+      name: 'More',
+      elIcon: MoreFilled,
+      children: [
+        kind('/infera', 'Infera', 'Infer', menuIcons.infera),
+        kind('/atom', 'Atom', 'Infer', menuIcons.deployment),
+        kind('/sglang-router', 'SGLangRouter', 'Infer', menuIcons.deployment),
+        kind('/rayjob', 'RayJob', 'Ray', menuIcons.rayjob),
+        kind('/torchft', 'TorchFT', 'Train', menuIcons.torchft),
+        kind('/monarch', 'Monarch', 'Train', menuIcons.monarch),
+      ],
+    },
+  ]
 }
 
 // Post Training takes the place of Post Train where it is on; the /posttrain pages stay reachable by URL, which
@@ -139,122 +201,13 @@ export function useConsoleMenu() {
     return [
       ...section('top', undefined, [
         { index: '/home', name: 'Homepage', elIcon: House },
-        {
-          index: '/userquickstart',
-          name: 'Quick Start',
-          icon: menuIcons.quickstart,
-          dataTour: 'menu-userquickstart',
-        },
-        // Open to every user, who look at the nodes before they submit a workload.
-        NODES,
-        // Members see the alerts of their own workspaces.
-        ALERTS,
         // A workspace admin works in the User view and manages the workspace from it.
         { ...WORKSPACES, canAccess: wsStore.isCurrentWorkspaceAdmin() },
-        { index: '/workspace-access', name: 'Access Requests', elIcon: Tickets },
-        { ...APPROVALS, canAccess: managesWorkspaces.value },
       ]),
-      ...section('workloads', 'Workloads', [
-        {
-          index: 'workloads-infer',
-          name: 'Infer',
-          icon: menuIcons.infer,
-          children: [
-            {
-              index: '/infer',
-              name: 'Deployment',
-              canAccess: can('Infer'),
-              tooltip: 'Deployment has been disabled by the administrator.',
-              icon: menuIcons.deployment,
-            },
-            {
-              index: '/infera',
-              name: 'Infera',
-              canAccess: can('Infer'),
-              tooltip: 'Infera has been disabled by the administrator.',
-              icon: menuIcons.infera,
-            },
-            {
-              index: '/atom',
-              name: 'Atom',
-              canAccess: can('Infer'),
-              tooltip: 'Atom has been disabled by the administrator.',
-              icon: menuIcons.deployment,
-            },
-            {
-              index: '/sglang-router',
-              name: 'SGLangRouter',
-              canAccess: can('Infer'),
-              tooltip: 'SGLangRouter has been disabled by the administrator.',
-              icon: menuIcons.deployment,
-            },
-          ],
-        },
-        {
-          index: 'workloads-training',
-          name: 'Training',
-          icon: menuIcons.training,
-          children: [
-            {
-              index: '/training',
-              name: 'PyTorch',
-              canAccess: can('Train'),
-              tooltip: 'PyTorch has been disabled by the administrator.',
-              icon: menuIcons.pytorch,
-              dataTour: 'menu-training',
-            },
-            {
-              index: '/torchft',
-              name: 'TorchFT',
-              canAccess: can('Train'),
-              tooltip: 'TorchFT has been disabled by the administrator.',
-              icon: menuIcons.torchft,
-            },
-            {
-              index: '/rayjob',
-              name: 'RayJob',
-              canAccess: can('Ray'),
-              tooltip: 'RayJob has been disabled by the administrator.',
-              icon: menuIcons.rayjob,
-            },
-            {
-              index: '/monarch',
-              name: 'Monarch',
-              canAccess: can('Train'),
-              tooltip: 'Monarch has been disabled by the administrator.',
-              icon: menuIcons.monarch,
-            },
-          ],
-        },
-        {
-          index: '/authoring',
-          name: 'Authoring',
-          canAccess: can('Authoring'),
-          tooltip: 'Authoring has been disabled by the administrator.',
-          icon: menuIcons.authoring,
-          dataTour: 'menu-authoring',
-        },
-        {
-          index: '/sandbox-workload',
-          name: 'Sandbox',
-          canAccess: can('Sandbox'),
-          tooltip: 'Sandbox has been disabled by the administrator.',
-          icon: menuIcons.sandbox,
-        },
-        {
-          index: '/cicd',
-          name: 'CICD',
-          canAccess: can('CICD'),
-          tooltip: 'CICD has been disabled by the administrator.',
-          icon: menuIcons.cicd,
-        },
-      ]),
-      ...section('artifacts', 'Artifacts', [
-        { index: '/preflight/ws', name: 'Bench', icon: menuIcons.preflight },
-        { index: '/download', name: 'Datasync', icon: menuIcons.download },
+      ...section('workloads', 'Workloads', workloadEntries(can)),
+      ...section('resources', 'Resources', [
         { index: '/images', name: 'Images', icon: menuIcons.images, dataTour: 'menu-images' },
         SECRETS,
-        { index: '/manageapikeys', name: 'API Keys', icon: menuIcons.apikey },
         { index: '/litellm-gateway', name: 'LLM Gateway', icon: menuIcons.llmGateway },
       ]),
       ...section(
@@ -275,6 +228,21 @@ export function useConsoleMenu() {
               },
             ]
           : [],
+      ),
+      // Every user looks at the nodes before submitting a workload, and members see the alerts of
+      // their own workspaces: both open from the Homepage's cards.
+      ...section('homepage', undefined, [NODES, ALERTS], 'homepage'),
+      ...section(
+        'account',
+        'Account',
+        [
+          { index: '/settings', name: 'Settings', elIcon: Setting },
+          { index: '/manageapikeys', name: 'API Keys', elIcon: Key },
+          { index: '/userquickstart', name: 'Product tour', elIcon: Guide },
+          { index: '/workspace-access', name: 'My access requests', elIcon: Tickets },
+          { ...APPROVALS, name: 'Access approvals', canAccess: managesWorkspaces.value },
+        ],
+        'account',
       ),
     ]
   })

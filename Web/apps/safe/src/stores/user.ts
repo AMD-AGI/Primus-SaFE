@@ -12,6 +12,7 @@ type SessionState = 'unknown' | 'anonymous' | 'authenticated'
 type OnboardingSeen = {
   quickStartSeenVersion?: string // last seen version (admin)
   userQuickStartSeenVersion?: string // last seen version (regular user)
+  gettingStartedDismissed?: boolean // closed the Homepage's Getting started card
   lastSeenAt?: string // ISO timestamp for debugging
 }
 type SeenByUser = Record<string, OnboardingSeen>
@@ -77,6 +78,10 @@ export const useUserStore = defineStore('user', {
         (state.profile?.roles?.includes('system-admin') ?? false) ||
         (state.profile?.roles?.includes('system-admin-readonly') ?? false)
       return state.session === 'authenticated' && seenVer !== state.onboarding.quickStartVersion && !isAdmin
+    },
+    // The Homepage offers the tour until the person closes the offer.
+    showGettingStarted(state): boolean {
+      return !state.onboarding.seenByUser[state.userId || 'anon']?.gettingStartedDismissed
     },
     // An identity provider owns sign-in, accounts, API keys and platform roles
     isExternalAuth: (s) => isExternalAuth(s.envs),
@@ -254,6 +259,13 @@ export const useUserStore = defineStore('user', {
         ...this.onboarding.seenByUser[uid],
         userQuickStartSeenVersion: this.onboarding.quickStartVersion,
         lastSeenAt: new Date().toISOString(),
+      }
+    },
+    dismissGettingStarted() {
+      const uid = this.userId || 'anon'
+      this.onboarding.seenByUser[uid] = {
+        ...this.onboarding.seenByUser[uid],
+        gettingStartedDismissed: true,
       }
     },
   },

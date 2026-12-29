@@ -9,7 +9,9 @@
     <template #reference>
       <el-button class="user-card-btn w-full !h-auto !p-3 !justify-between" text>
         <div class="flex items-center gap-3 overflow-hidden">
-          <UserAvatar :name="displayName" :avatar-url="store.profile?.avatarUrl" :size="32" />
+          <el-badge :is-dot="waiting > 0" :offset="[-2, 2]">
+            <UserAvatar :name="displayName" :avatar-url="store.profile?.avatarUrl" :size="32" />
+          </el-badge>
           <div class="flex-1 min-w-0 text-left">
             <div class="name ellipsis" :title="displayName">{{ displayName }}</div>
             <div class="subtle ellipsis" :title="roleDisplayText">
@@ -65,12 +67,21 @@
         </div>
       </div>
 
-      <!-- Settings link -->
       <div v-if="store.userId" class="pt-1">
         <el-divider style="margin: 6px 0" />
-        <el-link type="primary" :underline="false" class="mt-1" @click="router.push('/settings')">
-          <el-icon class="mr-1"><Setting /></el-icon>Settings
-        </el-link>
+        <nav class="account-links">
+          <button
+            v-for="page in pages"
+            :key="page.index"
+            type="button"
+            class="account-link"
+            @click="router.push(page.index)"
+          >
+            <el-icon class="account-link__icon"><component :is="page.elIcon" /></el-icon>
+            <span>{{ page.name }}</span>
+            <span v-if="counts[page.index]" class="waiting-count">{{ counts[page.index] }}</span>
+          </button>
+        </nav>
       </div>
     </div>
   </el-popover>
@@ -81,9 +92,18 @@ import { computed } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useUserStore } from '@/stores/user'
 import { ElMessageBox, ElMessage } from 'element-plus'
-import { Setting } from '@element-plus/icons-vue'
 import { formatTimeStr } from '@/utils'
+import type { MenuEntry } from '@/components/layout/consoleMenu'
 import UserAvatar from './UserAvatar.vue'
+
+// The person's own pages, and what waits on them, such as access requests to decide.
+const props = defineProps<{
+  pages: MenuEntry[]
+  counts: Record<string, number>
+}>()
+const waiting = computed(() =>
+  props.pages.reduce((sum, page) => sum + (props.counts[page.index] ?? 0), 0),
+)
 
 const store = useUserStore()
 const router = useRouter()
@@ -125,6 +145,47 @@ async function onLogout() {
 </script>
 
 <style scoped>
+/* The person's own pages, one per line like a menu. */
+.account-links {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.account-link {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  height: 34px;
+  padding: 0 8px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--el-text-color-regular);
+  font-size: 14px;
+  text-align: left;
+  cursor: pointer;
+}
+.account-link:hover {
+  background: color-mix(in srgb, var(--safe-primary) 10%, transparent);
+  color: var(--safe-primary);
+}
+.account-link__icon {
+  color: var(--el-text-color-secondary);
+}
+.account-link:hover .account-link__icon {
+  color: inherit;
+}
+.waiting-count {
+  margin-left: auto;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--el-color-danger) 16%, transparent);
+  color: var(--el-color-danger);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 16px;
+}
 .user-card-btn {
   --card-bg: var(--el-bg-color);
   --card-border: var(--el-border-color);

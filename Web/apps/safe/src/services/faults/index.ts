@@ -1,8 +1,11 @@
 import request from '@/services/request'
+import type { AxiosRequestConfig } from 'axios'
 import type { FaultParams, FaultsItemResp } from './type'
 
-export const getFaultsList = (params: FaultParams): Promise<FaultsItemResp> =>
-  request.get(`/faults`, { params })
+export const getFaultsList = (
+  params: FaultParams,
+  config?: AxiosRequestConfig,
+): Promise<FaultsItemResp> => request.get(`/faults`, { params, ...config })
 
 export const deleteFault = (id: string) => request.delete(`/faults/${id}`)
 
