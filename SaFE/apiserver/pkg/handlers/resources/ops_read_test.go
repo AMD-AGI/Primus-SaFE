@@ -9,6 +9,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -445,6 +446,43 @@ func TestClusterOpsRead_RunsOnMaster(t *testing.T) {
 	h.ClusterOpsRead(c)
 	require.Equal(t, http.StatusOK, rsp.Code)
 	assert.NotContains(t, rsp.Body.String(), "s3cret", "the answer leaves environment variables out")
+}
+
+func TestOpsRead_SSHFailure(t *testing.T) {
+	viper.Reset()
+	viper.Set("ops_agent.client_ids", []string{"svc-ops"})
+	port, clusterName := int32(22), "ccs300"
+	node := func(name, ip string) *v1.Node {
+		return &v1.Node{ObjectMeta: metav1.ObjectMeta{Name: name}, Spec: v1.NodeSpec{PrivateIP: ip, Port: &port, Cluster: &clusterName,
+			SSHSecret: &corev1.ObjectReference{Name: "ssh", Namespace: "default"}}}
+	}
+	h, user := newAdminHandlerWithObjects(node("master-1", "10.0.0.2"), node("node-1", "10.0.0.1"), &v1.Cluster{
+		ObjectMeta: metav1.ObjectMeta{Name: clusterName},
+		Spec:       v1.ClusterSpec{ControlPlane: v1.ControlPlane{Nodes: []string{"master-1"}}},
+	})
+	orig := opsReadRunner
+	t.Cleanup(func() { opsReadRunner = orig })
+	opsReadRunner = func(context.Context, client.Client, []*v1.Node, *v1.Node, *v1.Cluster, string) (*view.OpsReadResponse, error) {
+		return nil, errors.New("connection refused")
+	}
+	for _, tt := range []struct {
+		run           gin.HandlerFunc
+		name, command string
+	}{
+		{h.ClusterOpsRead, clusterName, "kubectl get nodes"},
+		{h.NodeOpsRead, "node-1", "uptime"},
+	} {
+		rsp := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rsp)
+		c.Request = httptest.NewRequest(http.MethodPost, "/", strings.NewReader(`{"command":"`+tt.command+`"}`))
+		c.Request.Header.Set("Content-Type", "application/json")
+		c.Set(common.VerifiedActorClient, "svc-ops")
+		c.Set(common.UserId, user.Name)
+		c.Set(common.Name, tt.name)
+		tt.run(c)
+		assert.Equal(t, http.StatusInternalServerError, rsp.Code, tt.name)
+		assert.Contains(t, rsp.Body.String(), "ssh exec failed: connection refused", tt.name)
+	}
 }
 
 func TestOpsRead_OnlyForSystemAdmins(t *testing.T) {
