@@ -19,15 +19,15 @@ import (
 )
 
 // NodeOpsRead runs a read-only host command on a managed node over SSH for a trusted
-// operations-agent client. External lifecycle nodes are refused. The session jumps through
+// operations-agent client that acts for a system administrator. External lifecycle nodes are refused. The session jumps through
 // the cluster control-plane node first.
 func (h *Handler) NodeOpsRead(c *gin.Context) {
 	handle(c, h.nodeOpsRead)
 }
 
 func (h *Handler) nodeOpsRead(c *gin.Context) (interface{}, error) {
-	if !opsAgentCallerAllowed(c) {
-		return nil, commonerrors.NewForbidden("only a trusted operations agent client may run commands on nodes")
+	if err := h.authorizeOpsRead(c); err != nil {
+		return nil, err
 	}
 	command, timeout, err := parseOpsReadRequest(c, opsReadOnNode)
 	if err != nil {

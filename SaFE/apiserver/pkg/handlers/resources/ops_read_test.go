@@ -23,6 +23,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
+	"github.com/AMD-AIG-AIMA/SAFE/apiserver/pkg/handlers/authority"
 	"github.com/AMD-AIG-AIMA/SAFE/apiserver/pkg/handlers/resources/view"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/common"
 )
@@ -106,6 +107,41 @@ func TestValidateOpsReadCommand(t *testing.T) {
 	assert.Error(t, validateOpsReadCommand("kubectl explain pod --output=go-template", opsReadOnMaster))
 	assert.Error(t, validateOpsReadCommand("kubectl top nodes --heapster-namespace=x", opsReadOnMaster))
 	assert.Error(t, validateOpsReadCommand("uptime", opsReadOnMaster), "host commands stay on the node allowlist")
+	for _, command := range []string{
+		"kubectl get pods,secrets -A",
+		"kubectl get all,secret -n kube-system",
+		"kubectl get secrets.v1. -A",
+		"kubectl get pod/a secret/b -n x",
+		"kubectl get pod/a,secret/b -n x",
+		"kubectl get pods secrets/b -n x",
+		"kubectl describe pods,sa -n kube-system",
+		"kubectl get clusters.amd.com -A",
+		"kubectl get configmaps -A",
+		"kubectl get nodeclasses -A",
+		"kubectl get all -A",
+		"kubectl get Pods -A",
+		"kubectl get -A",
+		"kubectl get pods, -A",
+		"kubectl get pods -A -o yaml",
+		"kubectl -o json get pods -A",
+		"kubectl get deploy web -n x --output=yaml",
+		"kubectl get pods -A -v=9",
+		"kubectl -v 9 get pods -A",
+		"kubectl logs -n x pod-1 --v=9",
+		"kubectl top pods -v=9",
+	} {
+		assert.Error(t, validateOpsReadCommand(command, opsReadOnMaster), command)
+	}
+	for _, command := range []string{
+		"kubectl get pods,events -n x",
+		"kubectl get pod/a deploy/b -n x -o wide",
+		"kubectl get pods a b -n x",
+		"kubectl describe pod secret-reader -n x",
+		"kubectl get daemonsets -A -o name",
+		"kubectl describe gpupools.autopilot.amd.com pool-1",
+	} {
+		assert.NoError(t, validateOpsReadCommand(command, opsReadOnMaster), command)
+	}
 	assert.Error(t, validateOpsReadCommand("", opsReadOnNode))
 	assert.Error(t, validateOpsReadCommand(strings.Repeat("a", 513), opsReadOnNode), "over the length cap")
 }
@@ -215,13 +251,14 @@ func TestNodeOpsRead_RejectsExternal(t *testing.T) {
 			SSHSecret:     &corev1.ObjectReference{Name: "ssh", Namespace: "default"},
 		},
 	}
-	h, _ := newAdminHandlerWithObjects(node)
+	h, user := newAdminHandlerWithObjects(node)
 	rsp := httptest.NewRecorder()
 	c, _ := gin.CreateTestContext(rsp)
 	body, _ := json.Marshal(view.OpsReadRequest{Command: "uptime"})
 	c.Request = httptest.NewRequest(http.MethodPost, "/", bytes.NewReader(body))
 	c.Request.Header.Set("Content-Type", "application/json")
 	c.Set(common.VerifiedActorClient, "svc-ops")
+	c.Set(common.UserId, user.Name)
 	c.Set(common.Name, "ext-1")
 	h.NodeOpsRead(c)
 	assert.Equal(t, http.StatusForbidden, rsp.Code)
@@ -235,13 +272,14 @@ func TestNodeOpsRead_RejectsShellMetacharacters(t *testing.T) {
 		ObjectMeta: metav1.ObjectMeta{Name: "node-1"},
 		Spec:       v1.NodeSpec{PrivateIP: "10.0.0.1", Port: &port},
 	}
-	h, _ := newAdminHandlerWithObjects(node)
+	h, user := newAdminHandlerWithObjects(node)
 	rsp := httptest.NewRecorder()
 	c, _ := gin.CreateTestContext(rsp)
 	body, _ := json.Marshal(view.OpsReadRequest{Command: "uptime; id"})
 	c.Request = httptest.NewRequest(http.MethodPost, "/", bytes.NewReader(body))
 	c.Request.Header.Set("Content-Type", "application/json")
 	c.Set(common.VerifiedActorClient, "svc-ops")
+	c.Set(common.UserId, user.Name)
 	c.Set(common.Name, "node-1")
 	h.NodeOpsRead(c)
 	assert.Equal(t, http.StatusBadRequest, rsp.Code)
@@ -275,7 +313,7 @@ func TestNodeOpsRead_RunsAllowlistedCommandViaMaster(t *testing.T) {
 			ControlPlane: v1.ControlPlane{Nodes: []string{"master-1"}},
 		},
 	}
-	h, _ := newAdminHandlerWithObjects(master, worker, cluster)
+	h, user := newAdminHandlerWithObjects(master, worker, cluster)
 	orig := opsReadRunner
 	t.Cleanup(func() { opsReadRunner = orig })
 	opsReadRunner = func(_ context.Context, _ client.Client, jump, target *v1.Node, _ *v1.Cluster, command string) (*view.OpsReadResponse, error) {
@@ -291,6 +329,7 @@ func TestNodeOpsRead_RunsAllowlistedCommandViaMaster(t *testing.T) {
 	c.Request = httptest.NewRequest(http.MethodPost, "/", bytes.NewReader(body))
 	c.Request.Header.Set("Content-Type", "application/json")
 	c.Set(common.VerifiedActorClient, "svc-ops")
+	c.Set(common.UserId, user.Name)
 	c.Set(common.Name, "node-1")
 	h.NodeOpsRead(c)
 	require.Equal(t, http.StatusOK, rsp.Code)
@@ -319,7 +358,7 @@ func TestClusterOpsRead_RunsOnMaster(t *testing.T) {
 			ControlPlane: v1.ControlPlane{Nodes: []string{"master-1"}},
 		},
 	}
-	h, _ := newAdminHandlerWithObjects(master, cluster)
+	h, user := newAdminHandlerWithObjects(master, cluster)
 	orig := opsReadRunner
 	t.Cleanup(func() { opsReadRunner = orig })
 	opsReadRunner = func(_ context.Context, _ client.Client, jump, target *v1.Node, _ *v1.Cluster, command string) (*view.OpsReadResponse, error) {
@@ -335,6 +374,7 @@ func TestClusterOpsRead_RunsOnMaster(t *testing.T) {
 	c.Request = httptest.NewRequest(http.MethodPost, "/", bytes.NewReader(body))
 	c.Request.Header.Set("Content-Type", "application/json")
 	c.Set(common.VerifiedActorClient, "svc-ops")
+	c.Set(common.UserId, user.Name)
 	c.Set(common.Name, "ccs300")
 	h.ClusterOpsRead(c)
 	require.Equal(t, http.StatusOK, rsp.Code)
@@ -342,6 +382,90 @@ func TestClusterOpsRead_RunsOnMaster(t *testing.T) {
 	require.NoError(t, json.Unmarshal(rsp.Body.Bytes(), &got))
 	assert.Equal(t, "NAME Ready\n", got.Stdout)
 	assert.Equal(t, "master-1", got.Target)
+
+	opsReadRunner = func(context.Context, client.Client, *v1.Node, *v1.Node, *v1.Cluster, string) (*view.OpsReadResponse, error) {
+		return &view.OpsReadResponse{Stdout: "    Environment:\n      TOKEN:  s3cret\n    Mounts:  <none>\n"}, nil
+	}
+	rsp = httptest.NewRecorder()
+	c, _ = gin.CreateTestContext(rsp)
+	c.Request = httptest.NewRequest(http.MethodPost, "/", strings.NewReader(`{"command":"kubectl describe pod a -n x"}`))
+	c.Request.Header.Set("Content-Type", "application/json")
+	c.Set(common.VerifiedActorClient, "svc-ops")
+	c.Set(common.UserId, user.Name)
+	c.Set(common.Name, "ccs300")
+	h.ClusterOpsRead(c)
+	require.Equal(t, http.StatusOK, rsp.Code)
+	assert.NotContains(t, rsp.Body.String(), "s3cret", "the answer leaves environment variables out")
+}
+
+func TestOpsRead_OnlyForSystemAdmins(t *testing.T) {
+	viper.Reset()
+	viper.Set("ops_agent.client_ids", []string{"svc-ops"})
+	account := func(name string, roles ...v1.UserRole) *v1.User {
+		return &v1.User{ObjectMeta: metav1.ObjectMeta{Name: name}, Spec: v1.UserSpec{Type: v1.DefaultUserType, Roles: roles}}
+	}
+	restricted := account("restricted", v1.SystemAdminRole)
+	restricted.Spec.RestrictedType = v1.UserFrozen
+	h, admin := newAdminHandlerWithObjects(account("member", v1.DefaultRole),
+		account("readonly", v1.SystemAdminReadonlyRole), restricted)
+	h.accessController = &authority.AccessController{Client: h.Client}
+	orig := opsReadRunner
+	t.Cleanup(func() { opsReadRunner = orig })
+	opsReadRunner = func(context.Context, client.Client, *v1.Node, *v1.Node, *v1.Cluster, string) (*view.OpsReadResponse, error) {
+		t.Error("a command ran")
+		return nil, nil
+	}
+	call := func(run gin.HandlerFunc, userId, body string) int {
+		rsp := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rsp)
+		c.Request = httptest.NewRequest(http.MethodPost, "/", strings.NewReader(body))
+		c.Request.Header.Set("Content-Type", "application/json")
+		c.Set(common.VerifiedActorClient, "svc-ops")
+		c.Set(common.UserId, userId)
+		c.Set(common.Name, "missing")
+		run(c)
+		return rsp.Code
+	}
+	for _, userId := range []string{"", "member", "readonly", "restricted"} {
+		assert.Equal(t, http.StatusForbidden, call(h.ClusterOpsRead, userId, `{"command":"kubectl get nodes"}`), "cluster %q", userId)
+		assert.Equal(t, http.StatusForbidden, call(h.NodeOpsRead, userId, `{"command":"uptime"}`), "node %q", userId)
+	}
+	assert.Equal(t, http.StatusUnauthorized, call(h.ClusterOpsRead, "unknown", `{"command":"kubectl get nodes"}`))
+	assert.Equal(t, http.StatusNotFound, call(h.ClusterOpsRead, admin.Name, `{"command":"kubectl get nodes"}`), "an administrator passes the check")
+	assert.Equal(t, http.StatusNotFound, call(h.NodeOpsRead, admin.Name, `{"command":"uptime"}`), "an administrator passes the check")
+}
+
+func TestHideDescribedEnvironment(t *testing.T) {
+	described := strings.Join([]string{
+		"Name:         pod-1",
+		"Containers:",
+		"  main:",
+		"    Image:      img:1",
+		"    Environment Variables from:",
+		"      settings  ConfigMap  Optional: false",
+		"    Environment:",
+		"      TOKEN:   s3cret",
+		"      CERT:    -----BEGIN",
+		"               ",
+		"               s3cret-2",
+		"    Mounts:",
+		"      /data from data (rw)",
+		"  side:",
+		"    Environment:  <none>",
+		"    Mounts:       <none>",
+		"Conditions:",
+		"  Type    Status",
+		"",
+		"Events:  <none>",
+	}, "\n")
+	got := hideDescribedEnvironment("kubectl describe pod pod-1 -n x", described)
+	assert.NotContains(t, got, "s3cret")
+	assert.NotContains(t, got, "TOKEN")
+	for _, kept := range []string{"    Environment:  <not shown>\n    Mounts:\n", "settings  ConfigMap", "/data from data", "    Environment:  <none>\n", "Conditions:", "\n\nEvents:  <none>"} {
+		assert.Contains(t, got, kept)
+	}
+	assert.NotContains(t, hideDescribedEnvironment("kubectl describe pod a", "    Environment:\n      TOKEN:  s3cret"), "s3cret", "output cut at the limit")
+	assert.Equal(t, described, hideDescribedEnvironment("kubectl logs pod-1 -n x", described), "only describe prints it")
 }
 
 func TestLimitedWriter(t *testing.T) {

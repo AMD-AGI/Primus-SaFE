@@ -18,15 +18,15 @@ import (
 )
 
 // ClusterOpsRead runs a read-only command on a cluster's data-plane master over SSH for a
-// trusted operations-agent client. Prefer this path for diagnosis (kubectl / autopilot);
+// trusted operations-agent client that acts for a system administrator. Prefer this path for diagnosis (kubectl / autopilot);
 // node ops-read is only for host-level checks on managed workers.
 func (h *Handler) ClusterOpsRead(c *gin.Context) {
 	handle(c, h.clusterOpsRead)
 }
 
 func (h *Handler) clusterOpsRead(c *gin.Context) (interface{}, error) {
-	if !opsAgentCallerAllowed(c) {
-		return nil, commonerrors.NewForbidden("only a trusted operations agent client may run commands on cluster masters")
+	if err := h.authorizeOpsRead(c); err != nil {
+		return nil, err
 	}
 	command, timeout, err := parseOpsReadRequest(c, opsReadOnMaster)
 	if err != nil {
@@ -53,6 +53,7 @@ func (h *Handler) clusterOpsRead(c *gin.Context) (interface{}, error) {
 			"cluster", cluster.Name, "master", master.Name, "client", opsAgentCallerID(c), "command", summary)
 		return nil, commonerrors.NewInternalError(fmt.Sprintf("ssh exec failed: %v", err))
 	}
+	result.Stdout = hideDescribedEnvironment(command, result.Stdout)
 	klog.InfoS("operations agent cluster exec",
 		"cluster", cluster.Name, "master", master.Name, "client", opsAgentCallerID(c), "command", summary,
 		"exitCode", result.ExitCode, "truncated", result.Truncated)

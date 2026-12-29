@@ -10,6 +10,7 @@ import (
 	"context"
 	"fmt"
 	"net"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -21,6 +22,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
+	"github.com/AMD-AIG-AIMA/SAFE/apiserver/pkg/handlers/authority"
 	"github.com/AMD-AIG-AIMA/SAFE/apiserver/pkg/handlers/resources/view"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/common"
 	commonconfig "github.com/AMD-AIG-AIMA/SAFE/common/pkg/config"
@@ -80,8 +82,8 @@ var masterOpsReadExact = map[string]struct{}{
 	"kubectl -n autopilot get deploy,pods,svc":             {},
 	"kubectl -n autopilot get deploy,pods":                 {},
 	"kubectl -n autopilot get pods -o wide":                {},
-	"autopilot version": {},
-	"autopilot status":  {},
+	"autopilot version":                                    {},
+	"autopilot status":                                     {},
 }
 
 // masterKubectlVerbs are the only kubectl verbs ops-read may run on a master.
@@ -93,7 +95,7 @@ var masterKubectlVerbs = map[string]struct{}{
 // kubectlGlobalFlagsTakingValue are the only global flags allowed before the verb; each consumes a value.
 var kubectlGlobalFlagsTakingValue = map[string]struct{}{
 	"-n": {}, "--namespace": {}, "-l": {}, "--selector": {},
-	"-o": {}, "--output": {}, "--request-timeout": {}, "-v": {}, "--v": {},
+	"-o": {}, "--output": {}, "--request-timeout": {},
 }
 
 // kubectlGlobalFlagsBare are boolean global flags allowed before the verb.
@@ -101,14 +103,22 @@ var kubectlGlobalFlagsBare = map[string]struct{}{
 	"-A": {}, "--all-namespaces": {},
 }
 
-// kubectlOutputFormats are the only -o/--output values ops-read may request.
+// kubectlOutputFormats are the only -o/--output values ops-read may request. yaml and json, like
+// the request log of -v, print whole objects with the values of their environment variables.
 var kubectlOutputFormats = map[string]struct{}{
-	"wide": {}, "yaml": {}, "json": {}, "name": {},
+	"wide": {}, "name": {},
 }
 
-// kubectlResourcesDenied must never be the get/describe target (admin kubeconfig can dump them).
-var kubectlResourcesDenied = map[string]struct{}{
-	"secrets": {}, "secret": {}, "serviceaccounts": {}, "serviceaccount": {}, "sa": {},
+// kubectlResourcesAllowed are the only resource types get/describe may name, spelled as here. The
+// admin kubeconfig reads every type, and several of them hold credentials.
+var kubectlResourcesAllowed = map[string]struct{}{
+	"nodes": {}, "node": {}, "no": {},
+	"pods": {}, "pod": {}, "po": {},
+	"events": {}, "event": {}, "ev": {},
+	"services": {}, "service": {}, "svc": {},
+	"deployments": {}, "deployment": {}, "deploy": {},
+	"daemonsets": {}, "daemonset": {}, "ds": {},
+	"nodeclasses.autopilot.amd.com": {}, "gpupools.autopilot.amd.com": {},
 }
 
 // journalctlFlagsTakingValue / journalctlFlagsBare are the only flags allowed after journalctl.
@@ -158,6 +168,22 @@ func opsAgentCallerAllowed(c *gin.Context) bool {
 		}
 	}
 	return false
+}
+
+// authorizeOpsRead admits the operations agent only while it acts for a system administrator: the
+// commands run with the administrator's rights of the host, whoever asked the agent.
+func (h *Handler) authorizeOpsRead(c *gin.Context) error {
+	if !opsAgentCallerAllowed(c) {
+		return commonerrors.NewForbidden("only a trusted operations agent client may run ops-read commands")
+	}
+	userId := c.GetString(common.UserId)
+	if userId == "" {
+		return commonerrors.NewForbidden("ops-read needs a user the operations agent acts for")
+	}
+	return h.accessController.AuthorizeSystemAdmin(authority.AccessInput{
+		Context: c.Request.Context(),
+		UserId:  userId,
+	}, false)
 }
 
 func opsAgentCallerID(c *gin.Context) string {
@@ -386,14 +412,14 @@ func kubectlOutputOK(v string) error {
 }
 
 func validateKubectlGetDescribe(args []string) error {
-	seenResource := false
+	var words []string
 	for i := 0; i < len(args); i++ {
 		f := args[i]
 		if strings.HasPrefix(f, "-") {
 			name, val, hasEq := strings.Cut(f, "=")
 			switch name {
 			case "-n", "--namespace", "-l", "--selector", "--sort-by", "--field-selector",
-				"--request-timeout", "-v", "--v", "--api-group":
+				"--request-timeout", "--api-group":
 				if !hasEq {
 					i++
 					if i >= len(args) || strings.HasPrefix(args[i], "-") {
@@ -424,16 +450,65 @@ func validateKubectlGetDescribe(args []string) error {
 			}
 			continue
 		}
-		resource := strings.SplitN(f, "/", 2)[0]
-		resource = strings.ToLower(resource)
-		if !seenResource {
-			if _, denied := kubectlResourcesDenied[resource]; denied {
-				return commonerrors.NewBadRequest("command uses a disallowed kubectl verb or flag")
+		words = append(words, f)
+	}
+	return kubectlResourcesOK(words)
+}
+
+// kubectlResourcesOK checks every resource type that the arguments of get/describe name. They are
+// either TYPE[,TYPE...] [NAME...], or TYPE/NAME in every word.
+func kubectlResourcesOK(words []string) error {
+	refused := commonerrors.NewBadRequest("command names a resource that is not on the kubectl read-only allowlist")
+	if len(words) == 0 {
+		return refused
+	}
+	types := strings.Split(words[0], ",")
+	names := words[1:]
+	if strings.Contains(words[0], "/") {
+		types, names = nil, nil
+		for _, word := range words {
+			resource, name, _ := strings.Cut(word, "/")
+			if name == "" || strings.ContainsAny(name, "/,") {
+				return refused
 			}
-			seenResource = true
+			types = append(types, resource)
+		}
+	}
+	for _, resource := range types {
+		if _, ok := kubectlResourcesAllowed[resource]; !ok {
+			return refused
+		}
+	}
+	for _, name := range names {
+		if strings.ContainsAny(name, "/,") {
+			return refused
 		}
 	}
 	return nil
+}
+
+// hideDescribedEnvironment leaves the environment variables of containers out of what kubectl
+// describe printed: the lines below an "Environment:" header, which are indented deeper than it.
+func hideDescribedEnvironment(command, output string) string {
+	if !slices.Contains(strings.Fields(command), "describe") {
+		return output
+	}
+	var kept []string
+	header := -1
+	for _, line := range strings.Split(output, "\n") {
+		text := strings.TrimLeft(line, " \t")
+		indent := len(line) - len(text)
+		if header >= 0 && (text == "" || indent > header) {
+			continue
+		}
+		header = -1
+		if value, ok := strings.CutPrefix(text, "Environment:"); ok && strings.TrimSpace(value) != "<none>" {
+			header = indent
+			line = line[:indent] + "Environment:  <not shown>"
+		}
+		kept = append(kept, line)
+	}
+	return strings.Join(kept, "\n")
 }
 
 func validateKubectlLogs(args []string) error {
@@ -445,7 +520,7 @@ func validateKubectlLogs(args []string) error {
 		name, _, hasEq := strings.Cut(f, "=")
 		switch name {
 		case "-n", "--namespace", "-c", "--container", "--tail", "--since", "--since-time",
-			"--limit-bytes", "-l", "--selector", "--request-timeout", "-v", "--v":
+			"--limit-bytes", "-l", "--selector", "--request-timeout":
 			if !hasEq {
 				i++
 				if i >= len(args) || strings.HasPrefix(args[i], "-") {
@@ -473,7 +548,7 @@ func validateKubectlSimpleRead(args []string) error {
 		}
 		name, val, hasEq := strings.Cut(f, "=")
 		switch name {
-		case "-n", "--namespace", "--api-group", "--request-timeout", "-v", "--v", "--client":
+		case "-n", "--namespace", "--api-group", "--request-timeout", "--client":
 			if !hasEq {
 				i++
 				if i >= len(args) || strings.HasPrefix(args[i], "-") {

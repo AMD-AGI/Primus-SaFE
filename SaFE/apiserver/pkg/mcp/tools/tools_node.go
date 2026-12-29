@@ -27,7 +27,7 @@ func nodeTools() []*mcpserver.MCPTool {
 func nodeOpsRead() *mcpserver.MCPTool {
 	return restTool("node_ops_read",
 		"Run a read-only host command on a managed node over SSH, jumping through the cluster control-plane node. "+
-			"Only a trusted operations-agent client may call this; ordinary users and external lifecycle nodes are refused. "+
+			"Only a trusted operations-agent client that acts for a system administrator may call this; external lifecycle nodes are refused. "+
 			"Prefer cluster_ops_read for kubectl/autopilot. Host commands must be allowlisted "+
 			"(uptime, ip -br link, journalctl/dmesg/crictl logs with a bounded -n/--tail, not --follow).",
 		map[string]any{

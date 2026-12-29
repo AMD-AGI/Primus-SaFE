@@ -34,7 +34,8 @@ func clusterOpsRead() *mcpserver.MCPTool {
 	return restTool("cluster_ops_read",
 		"Run a read-only command on a cluster's data-plane master over SSH (kubectl get/describe/logs/top, autopilot). "+
 			"Autopilot on crusoe lives in namespace autopilot: prefer kubectl -n autopilot logs deploy/autopilot-provisioner|gateway|... --tail=200. "+
-			"--follow is refused. Only a trusted operations-agent client may call this; prefer before node_ops_read.",
+			"--follow and -o yaml|json are refused, and describe leaves environment variables out. "+
+			"Only a trusted operations-agent client that acts for a system administrator may call this; prefer before node_ops_read.",
 		map[string]any{
 			"cluster_id":      prop("string", "Cluster ID"),
 			"command":         prop("string", "Allowlisted master command, e.g. kubectl -n autopilot logs deploy/autopilot-provisioner --tail=200"),
