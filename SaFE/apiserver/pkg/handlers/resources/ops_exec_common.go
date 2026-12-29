@@ -151,9 +151,20 @@ func opsAgentCallerID(c *gin.Context) string {
 }
 
 // opsExecCommandSummary is safe for logs and audit: the binary name and arg count only.
-// Full argv can carry --token / passwords and must not be stored.
+// Full argv can carry --token / passwords and must not be stored. Leading KEY=value
+// assignments (shell env form) are skipped so a credential never becomes the "binary".
 func opsExecCommandSummary(command string) string {
 	fields := strings.Fields(command)
+	i := 0
+	for i < len(fields) {
+		f := fields[i]
+		eq := strings.IndexByte(f, '=')
+		if eq <= 0 || strings.ContainsAny(f[:eq], "/.-") {
+			break
+		}
+		i++
+	}
+	fields = fields[i:]
 	if len(fields) == 0 {
 		return ""
 	}

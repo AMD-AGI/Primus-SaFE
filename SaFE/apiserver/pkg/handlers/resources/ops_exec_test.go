@@ -55,6 +55,8 @@ func TestOpsAgentCallerAllowed(t *testing.T) {
 func TestOpsExecCommandSummary(t *testing.T) {
 	assert.Equal(t, "uptime", opsExecCommandSummary("uptime"))
 	assert.Equal(t, "kubectl (+5 args)", opsExecCommandSummary("kubectl --token=SECRET get nodes -o wide"))
+	assert.Equal(t, "uptime", opsExecCommandSummary("OPS_TOKEN=secret uptime"))
+	assert.Equal(t, "kubectl (+1 args)", opsExecCommandSummary("A=1 B=2 kubectl get"))
 	assert.Equal(t, "", opsExecCommandSummary("   "))
 }
 
