@@ -97,6 +97,15 @@ func oneLine(message string) string {
 
 // APICall makes an internal HTTP request to the SaFE REST API, forwarding auth headers from the MCP context.
 func APICall(ctx context.Context, method, relPath string, body any) (any, error) {
+	return APICallWithClient(ctx, APICallClient, method, relPath, body)
+}
+
+// APICallWithClient is APICall with an explicit http.Client (for calls whose server budget exceeds
+// the shared APICallClient timeout).
+func APICallWithClient(ctx context.Context, client *http.Client, method, relPath string, body any) (any, error) {
+	if client == nil {
+		client = APICallClient
+	}
 	inReq, ok := mcpserver.HTTPRequestFromContext(ctx)
 	if !ok {
 		return nil, fmt.Errorf("tools: incoming HTTP request missing from context; use ContextWithIncomingHTTP")
@@ -148,7 +157,7 @@ func APICall(ctx context.Context, method, relPath string, body any) (any, error)
 		}
 	}
 
-	resp, err := APICallClient.Do(req)
+	resp, err := client.Do(req)
 	if err != nil {
 		return nil, err
 	}
@@ -384,17 +393,17 @@ func RegisterAllTools() []*mcpserver.MCPTool {
 // annotation readOnlyHint=true, and a client that holds every other tool for approval
 // (the gateway in front of this server does) lets exactly these through without asking.
 // A new tool is therefore held until it is added here; add it only when everything it
-// sends to the REST API is a read. Five POST routes are reads (the searches for workload
+// sends to the REST API is a read. Several POST routes are reads (the searches for workload
 // logs, the context of a log line, the runner controller's log, events and the logs of a
-// platform service, which take their query as a body) and tools_skill_test.go checks every
-// tool against this list by what it actually sends.
+// platform service, which take their query as a body, and the operations-agent ops-read
+// routes) and tools_skill_test.go checks every tool against this list by what it actually sends.
 var readOnlyTools = []string{
 	"addon_get", "addon_list",
 	"apikey_current", "apikey_list",
-	"cluster_get", "cluster_gpu_stats", "cluster_list", "cluster_logs", "cluster_storage_nodes",
+	"cluster_get", "cluster_gpu_stats", "cluster_list", "cluster_logs", "cluster_ops_read", "cluster_storage_nodes",
 	"fault_list",
 	"flavor_avail", "flavor_get", "flavor_list",
-	"node_export", "node_get", "node_list", "node_pod_logs", "node_reboot_logs", "node_status",
+	"node_export", "node_get", "node_list", "node_ops_read", "node_pod_logs", "node_reboot_logs", "node_status",
 	"opsjob_get", "opsjob_list",
 	"secret_get", "secret_list",
 	"service_logs",

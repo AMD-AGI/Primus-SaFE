@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/url"
 	"strconv"
+	"time"
 
 	mcpserver "github.com/AMD-AIG-AIMA/SAFE/common/pkg/mcp/server"
 )
@@ -18,9 +19,26 @@ func nodeTools() []*mcpserver.MCPTool {
 	return []*mcpserver.MCPTool{
 		nodeList(), nodeGet(), nodeCreate(), nodeUpdate(), nodeDelete(),
 		nodeStatus(),
-		nodeReboot(), nodeRebootLogs(), nodeExport(), nodePodLogs(),
+		nodeReboot(), nodeRebootLogs(), nodeOpsRead(), nodeExport(), nodePodLogs(),
 		nodeBatchDelete(), nodeRetry(),
 	}
+}
+
+func nodeOpsRead() *mcpserver.MCPTool {
+	return restTool("node_ops_read",
+		"Run a read-only host command on a managed node over SSH, jumping through the cluster control-plane node. "+
+			"Only a trusted operations-agent client that acts for a system administrator may call this; external lifecycle nodes are refused. "+
+			"Prefer cluster_ops_read for kubectl/autopilot. Host commands must be allowlisted "+
+			"(uptime, ip -br link, journalctl/dmesg/crictl logs with a bounded -n/--tail, not --follow).",
+		map[string]any{
+			"node_id":         prop("string", "Node ID"),
+			"command":         prop("string", "Allowlisted host or log command"),
+			"timeout_seconds": prop("integer", "Timeout in seconds, 1–60, default 30"),
+		},
+		restCall{method: http.MethodPost, path: "/nodes/%s/ops-read", pathArgs: []string{"node_id"},
+			required: []string{"command"},
+			timeout:  70 * time.Second, // covers server max of 60s plus hop overhead
+			body:     []bodyField{{"command", "command"}, {"timeout_seconds", "timeoutSeconds"}}})
 }
 
 func nodeBatchDelete() *mcpserver.MCPTool {

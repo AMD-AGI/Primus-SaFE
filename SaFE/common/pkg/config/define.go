@@ -264,6 +264,9 @@ const (
 	dataplaneDebugAgentRate  = "dataplane.debug_agent.rate"
 	dataplaneDebugAgentBurst = "dataplane.debug_agent.burst"
 
+	// client ids trusted to run read-only commands on nodes for the operations agent
+	opsAgentClientIds = "ops_agent.client_ids"
+
 	// rbac projection of workspace membership
 	rbacPrefix        = "rbac."
 	rbacSubjectPrefix = rbacPrefix + "subject_prefix"

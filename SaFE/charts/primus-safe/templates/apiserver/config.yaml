@@ -297,6 +297,9 @@ data:
         public_url: {{ $scimPublic | quote }}
         token_secret: {{ default "primus-safe-scim-token" (default dict .Values.auth.scim).token_secret | quote }}
     {{- end }}
+    {{- $opsAgent := default dict .Values.ops_agent }}
+    ops_agent:
+      client_ids: {{ toJson (default (list) $opsAgent.client_ids) }}
     {{- $debugAgent := default dict (default dict .Values.dataplane).debug_agent }}
     dataplane:
       debug_agent:

@@ -201,7 +201,12 @@ func (e *extEnv) jwt(override map[string]any) string {
 }
 
 func (e *extEnv) delegated(scope string) string {
-	return e.jwt(map[string]any{"act": map[string]any{"sub": "svc-bot"}, "scope": scope})
+	// act.client_id (and matching token client_id) is the verified client; act.sub alone is not.
+	return e.jwt(map[string]any{
+		"act":       map[string]any{"client_id": "svc-bot", "sub": "svc-bot"},
+		"client_id": "svc-bot",
+		"scope":     scope,
+	})
 }
 
 func (e *extEnv) user(id string) *v1.User {
@@ -671,12 +676,31 @@ func TestExternalDelegatedTokenExclusions(t *testing.T) {
 	require.Equal(t, extUser, c.GetString(common.UserId))
 	require.Equal(t, UserTypeDelegated, c.GetString(common.UserType))
 	require.Equal(t, "svc-bot", c.GetString(common.ActorClientId))
+	require.Equal(t, "svc-bot", c.GetString(common.VerifiedActorClient))
 	require.Equal(t, "jti-1", c.GetString(common.TokenJti))
 	require.True(t, IsDelegatedRequest(c))
 
 	// The same user without delegation is not subject to the exclusions.
 	_, err = extParse(t, http.MethodPost, "/api/v1/apikeys", e.jwt(nil))
 	require.NoError(t, err)
+}
+
+// A delegated token whose act carries only sub still counts as delegated (RefuseLimitedCredential
+// and audit), but VerifiedActorClient stays empty so client allowlists do not match the subject.
+func TestExternalDelegatedSubjectOnlyAct(t *testing.T) {
+	e := newExtEnv(t, adminMapping, false)
+	tok := e.jwt(map[string]any{"act": map[string]any{"sub": "svc-bot"}, "scope": "safe.api"})
+	c, err := extParse(t, http.MethodPost, "/api/v1/apikeys", tok)
+	require.True(t, apierrors.IsForbidden(err), "%v", err)
+	require.Contains(t, err.Error(), "not available with a delegated token")
+
+	c, err = extParse(t, http.MethodGet, "/api/v1/users/self", tok)
+	require.NoError(t, err)
+	require.Equal(t, UserTypeDelegated, c.GetString(common.UserType))
+	require.Equal(t, "svc-bot", c.GetString(common.ActorClientId), "Actor is stored for audit")
+	require.Empty(t, c.GetString(common.VerifiedActorClient), "act.sub alone is not a verified client")
+	require.True(t, IsDelegatedRequest(c))
+	require.NotNil(t, RefuseLimitedCredential(c))
 }
 
 // An API key limited to scopes is limited to them, has the exclusions of a delegated credential, and marks the
@@ -740,7 +764,10 @@ func TestExternalScopedKey(t *testing.T) {
 // and a local account have the stored name; an SSO account otherwise follows the credential, also when that names it by
 // its ID.
 func TestExternalUserName(t *testing.T) {
-	delegated := map[string]any{"act": map[string]any{"sub": "svc-bot"}, "scope": "safe.read", "preferred_username": nil}
+	delegated := map[string]any{
+		"act": map[string]any{"client_id": "svc-bot", "sub": "svc-bot"}, "client_id": "svc-bot",
+		"scope": "safe.read", "preferred_username": nil,
+	}
 	for _, tt := range []struct {
 		name     string
 		accType  v1.UserType

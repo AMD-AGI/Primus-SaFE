@@ -7,8 +7,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"net/url"
 	"strings"
+	"time"
 
 	mcpserver "github.com/AMD-AIG-AIMA/SAFE/common/pkg/mcp/server"
 )
@@ -21,7 +23,7 @@ type restCall struct {
 	// pathArgs are the arguments that go into the path, escaped. Each is required.
 	pathArgs []string
 	// required are the other arguments the call cannot do without. An empty string counts as
-	// given, an empty list does not.
+	// given, an empty list does not. Do not repeat pathArgs here: restTool already prepends them.
 	required []string
 	// check validates the arguments beyond that, and may adjust them; nil takes them as they are.
 	check func(p map[string]any) error
@@ -31,6 +33,9 @@ type restCall struct {
 	body  []bodyField
 	// reply reshapes what the API answered; nil returns it as it is.
 	reply func(p map[string]any, out any) any
+	// timeout, when set, is the HTTP client deadline for this call (must cover the server-side
+	// handler budget). Zero uses APICallClient.
+	timeout time.Duration
 }
 
 // handle checks the arguments, sends the request and returns the answer.
@@ -72,7 +77,11 @@ func (r restCall) handle(ctx context.Context, raw json.RawMessage) (any, error) 
 	if len(r.body) > 0 {
 		body = restBody(p, r.body)
 	}
-	out, err := APICall(ctx, r.method, path, body)
+	client := APICallClient
+	if r.timeout > 0 {
+		client = &http.Client{Timeout: r.timeout, Transport: APICallClient.Transport}
+	}
+	out, err := APICallWithClient(ctx, client, r.method, path, body)
 	if err != nil || r.reply == nil {
 		return out, err
 	}

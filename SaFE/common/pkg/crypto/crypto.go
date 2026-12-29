@@ -55,6 +55,13 @@ func NewCrypto() *Crypto {
 	return instance
 }
 
+// DisabledCrypto returns a non-singleton Crypto with no key. Encrypt and Decrypt
+// pass bytes through when crypto is disabled; tests use it so they do not depend
+// on the process-wide NewCrypto singleton.
+func DisabledCrypto() *Crypto {
+	return &Crypto{}
+}
+
 // Encrypt encrypts plaintext data using AES encryption.
 // Returns the encrypted string or the original string if crypto is disabled.
 // Returns an error if encryption fails or the key is missing.

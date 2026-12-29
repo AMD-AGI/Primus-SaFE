@@ -57,6 +57,17 @@ func stubCICDPlatformKey(t *testing.T, key string) *[]string {
 	return &seen
 }
 
+// stubCICDCryptoPassthrough disables encryption and replaces cicdCrypto so create
+// paths do not depend on the process-wide NewCrypto singleton (which can be nil).
+func stubCICDCryptoPassthrough(t *testing.T) {
+	t.Helper()
+	commonconfig.SetValue("crypto.enable", "false")
+	t.Cleanup(func() { commonconfig.SetValue("crypto.enable", "") })
+	orig := cicdCrypto
+	cicdCrypto = safecrypto.DisabledCrypto
+	t.Cleanup(func() { cicdCrypto = orig })
+}
+
 // setAuthMode sets auth.mode for one test.
 func setAuthMode(t *testing.T, mode string) {
 	t.Helper()

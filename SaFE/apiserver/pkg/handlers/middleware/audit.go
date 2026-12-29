@@ -349,7 +349,9 @@ func auditHandler(resourceType, explicitAction string) gin.HandlerFunc {
 // that do not belong in the audit table. The record keeps the query string with
 // the path, and the body of a POST, which is the query (a log search, PromQL), cut
 // and redacted as other request bodies are; each request is one row.
-func AuditRead(resourceType string) gin.HandlerFunc {
+// Optional redactFields name JSON members whose string values are redacted in full
+// (ops-read "command" may embed --token=… that JSON-key redaction would miss).
+func AuditRead(resourceType string, redactFields ...string) gin.HandlerFunc {
 	if !commonconfig.IsDBEnable() {
 		return func(c *gin.Context) { c.Next() }
 	}
@@ -361,14 +363,17 @@ func AuditRead(resourceType string) gin.HandlerFunc {
 	if auditBuffer == nil {
 		auditBuffer = initAuditBuffer(client)
 	}
-	return auditReadHandler(resourceType)
+	return auditReadHandler(resourceType, redactFields)
 }
 
-func auditReadHandler(resourceType string) gin.HandlerFunc {
+func auditReadHandler(resourceType string, redactFields []string) gin.HandlerFunc {
 	action := "read " + resourceType
 	return func(c *gin.Context) {
 		start := time.Now()
 		body := peekRequestBody(c.Request)
+		if len(redactFields) > 0 {
+			body = redactMembers(body, redactFields)
+		}
 		c.Next()
 		recordRead(c, start, action, resourceType, requestPathWithQuery(c.Request.URL), body, c.Writer.Status())
 	}

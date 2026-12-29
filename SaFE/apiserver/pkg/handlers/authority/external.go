@@ -287,7 +287,11 @@ func parseExternal(c *gin.Context, st *externalAuth) (handled bool, err error) {
 	userType := UserTypeExternal
 	if id.Delegated() {
 		userType = UserTypeDelegated
+		// ActorClientId is Actor for audit and IsDelegatedRequest (Actor is never empty on a
+		// delegated credential). VerifiedActorClient is the narrower client id for allowlists;
+		// it is empty when act names only a subject.
 		c.Set(common.ActorClientId, id.Actor)
+		c.Set(common.VerifiedActorClient, id.ActorClient)
 		c.Set(common.TokenJti, id.Jti)
 	}
 	if id.ScopedKey {
