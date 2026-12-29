@@ -118,8 +118,8 @@
               :key="sev"
               :type="sev === 'other' ? 'info' : SEVERITY_TAG[sev]"
               size="small"
-              class="cursor-pointer"
-              @click="router.push({ path: '/alerts', query: { state: 'firing', severity: sev } })"
+              :class="{ 'cursor-pointer': sev !== 'other' }"
+              @click="openFiring(sev)"
             >
               {{ firing[sev] }} {{ sev }}
             </el-tag>
@@ -238,6 +238,11 @@ const firingSeverities = computed(() =>
     n > 0 ? [sev] : [],
   ),
 )
+// The Alerts page filters by the known severities only, so the `other` count opens nothing rather
+// than every firing alert.
+const openFiring = (sev: keyof SeverityCounts) => {
+  if (sev !== 'other') router.push({ path: '/alerts', query: { state: 'firing', severity: sev } })
+}
 getAlertSummary({}, { silentErrors: true })
   .then((summary) => (firing.value = summary.firing))
   .catch(() => undefined)

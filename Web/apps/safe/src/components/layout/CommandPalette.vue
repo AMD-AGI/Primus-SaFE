@@ -92,11 +92,12 @@ const groups = computed<HitGroup[]>(() => {
 })
 const hits = computed(() => groups.value.flatMap((group) => group.hits))
 
+// Each change of the query takes a number, and only the latest is looked up and shown: a lookup of
+// an earlier text, still waiting for its delay or for its answer, is dropped.
 let seq = 0
-const lookUp = useDebounceFn(async (q: string) => {
-  const mine = ++seq
+const lookUp = useDebounceFn(async (q: string, mine: number) => {
+  if (mine !== seq) return
   const found = await searchRemote(q, props.scope)
-  // An answer to an earlier query is dropped: the latest query decides.
   if (mine !== seq) return
   remote.value = found
   searching.value = false
@@ -107,15 +108,20 @@ const lookUp = useDebounceFn(async (q: string) => {
 const focusField = () => setTimeout(() => inputRef.value?.focus())
 
 watch(query, (q) => {
+  const mine = ++seq
   const term = q.trim()
   remote.value = { workloads: [], nodes: [] }
   searching.value = term.length >= 2
-  if (searching.value) lookUp(term)
-  else seq++
+  if (searching.value) lookUp(term, mine)
 })
-watch(hits, (list) => {
-  if (!list.some((hit) => hit.key === activeKey.value)) activeKey.value = list[0]?.key ?? ''
-})
+// The first row is selected from the start, so Enter opens it before any arrow key.
+watch(
+  hits,
+  (list) => {
+    if (!list.some((hit) => hit.key === activeKey.value)) activeKey.value = list[0]?.key ?? ''
+  },
+  { immediate: true },
+)
 
 const go = (hit: SearchHit) => {
   open.value = false
@@ -123,6 +129,8 @@ const go = (hit: SearchHit) => {
 }
 
 const onKey = (event: KeyboardEvent) => {
+  // The Enter that confirms the text of an input method (Chinese, Japanese) is not a choice.
+  if (event.isComposing) return
   const list = hits.value
   const at = list.findIndex((hit) => hit.key === activeKey.value)
   if (event.key === 'Enter' && at >= 0) {

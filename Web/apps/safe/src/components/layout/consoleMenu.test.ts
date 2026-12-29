@@ -193,7 +193,10 @@ describe('the Quick Start tours find their menu entries in the view they open in
 describe('viewOfPage', () => {
   const entry = (index: string) => ({ index, name: index })
   const menu: ConsoleMenu = {
-    user: [{ index: 'artifacts', title: 'Artifacts', items: [entry('/home'), entry('/secrets')] }],
+    user: [
+      { index: 'artifacts', title: 'Artifacts', items: [entry('/home'), entry('/secrets')] },
+      { index: 'account', items: [entry('/settings'), entry('/approvals')], outside: 'account' },
+    ],
     admin: [
       {
         index: 'platform',
@@ -201,6 +204,7 @@ describe('viewOfPage', () => {
         items: [
           entry('/nodes'),
           entry('/secrets'),
+          entry('/approvals'),
           { ...entry('/addontemplate'), children: [entry('/addontemplate?type=helm')] },
         ],
       },
@@ -214,6 +218,13 @@ describe('viewOfPage', () => {
     ['a page both views list, from the User view', '/secrets', 'user', 'user'],
     ['a page both views list, from the Admin view', '/secrets', 'admin', 'admin'],
     ['a page no menu lists, such as a detail page', '/training/detail', 'admin', 'admin'],
+    ['a page of the user card, from the Admin view', '/settings', 'admin', 'admin'],
+    [
+      'a page of the user card the Admin view lists too, from the User view',
+      '/approvals',
+      'user',
+      'user',
+    ],
   ] as const)('%s', (_, path, from, want) => {
     expect(viewOfPage(path, from, menu)).toBe(want)
   })

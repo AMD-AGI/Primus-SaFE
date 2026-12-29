@@ -168,13 +168,15 @@ const counts = usePageCounts(() =>
   ].map((entry) => entry.index),
 )
 
-// The page each view showed last in this visit, which moving back to the view opens again.
+// The page each view showed last in this visit, which moving back to the view opens again. Only a
+// navigation records one: a switch of workspace can change the view under the same page, as when a
+// workspace admin on Users enters a workspace they do not manage, and that page is not the view's.
 const lastPage = reactive<Partial<Record<ConsoleView, string>>>({})
 watch(
   [() => route.fullPath, activeMenu, menu],
-  ([fullPath, path, current]) => {
+  ([fullPath, path, current], previous) => {
     view.value = viewOfPage(path, view.value, current)
-    lastPage[shownView.value] = fullPath
+    if (fullPath !== previous?.[0]) lastPage[shownView.value] = fullPath
   },
   { immediate: true },
 )
@@ -208,8 +210,10 @@ const defaultOpeneds = computed(() =>
     : [WORKLOADS, 'resources', ...(activeWorkloadGroup.value ? [activeWorkloadGroup.value] : [])],
 )
 
+// The workload groups are in the console's menu only; the Admin console's menu has none to open.
 const syncOpenWorkloadGroup = async () => {
   await nextTick()
+  if (shownView.value !== 'user') return
   const currentGroup = activeWorkloadGroup.value
   workloadGroups.value.forEach(({ index }) => {
     if (index === currentGroup) {

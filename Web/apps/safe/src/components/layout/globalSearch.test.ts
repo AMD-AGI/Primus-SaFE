@@ -95,7 +95,7 @@ describe('searchRemote', () => {
   it('looks in the current workspace, and in every node only for a system admin', async () => {
     await searchRemote('gpu', { workspaceId: 'ws-a', allNodes: false })
     expect(workloads).toHaveBeenCalledWith(
-      { workspaceId: 'ws-a', description: 'gpu', limit: 5 },
+      { workspaceId: 'ws-a', workloadId: 'gpu', limit: 5 },
       { silentErrors: true },
     )
     expect(nodes).toHaveBeenLastCalledWith(

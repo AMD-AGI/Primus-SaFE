@@ -1,5 +1,6 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { effectScope, ref } from 'vue'
+// @vitest-environment jsdom
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { effectScope, ref, type EffectScope } from 'vue'
 import { flushPromises } from '@vue/test-utils'
 
 vi.mock('@/services/faults', () => ({ getFaultsList: vi.fn() }))
@@ -23,9 +24,24 @@ beforeEach(() => {
   requests.mockReset().mockResolvedValue({ items: [], totalCount: 2 })
 })
 
+const showTab = (state: DocumentVisibilityState) => {
+  Object.defineProperty(document, 'visibilityState', { value: state, configurable: true })
+  document.dispatchEvent(new Event('visibilitychange'))
+}
+
+// Each counting stops with its test, so that a later test's tab events reach only its own.
+const scopes: EffectScope[] = []
+afterEach(() => {
+  scopes.splice(0).forEach((scope) => scope.stop())
+  vi.useRealTimers()
+  showTab('visible')
+})
+
 const counting = async (pages: string[]) => {
   const shown = ref(pages)
-  const counts = effectScope().run(() => usePageCounts(() => shown.value))!
+  const scope = effectScope()
+  scopes.push(scope)
+  const counts = scope.run(() => usePageCounts(() => shown.value))!
   await flushPromises()
   return { shown, counts }
 }
@@ -62,5 +78,32 @@ describe('usePageCounts', () => {
     await flushPromises()
     expect(counts.value).toEqual({})
     expect(faults).toHaveBeenCalledTimes(1)
+  })
+  it('drops an older read that answers after a newer one', async () => {
+    let answerSlowly: (v: { items: never[]; totalCount: number }) => void = () => undefined
+    faults.mockReturnValueOnce(new Promise((resolve) => (answerSlowly = resolve)) as never)
+    const { shown, counts } = await counting(['/fault'])
+    shown.value = ['/fault', '/alerts']
+    await flushPromises()
+    expect(counts.value).toEqual({ '/fault': 4, '/alerts': 6 })
+    answerSlowly({ items: [], totalCount: 1 })
+    await flushPromises()
+    expect(counts.value).toEqual({ '/fault': 4, '/alerts': 6 })
+  })
+
+  it('reads nothing while the tab is hidden, and reads again when it is shown', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+    await counting(['/fault'])
+    expect(faults).toHaveBeenCalledTimes(1)
+    showTab('hidden')
+    vi.advanceTimersByTime(5 * 60_000)
+    await flushPromises()
+    expect(faults).toHaveBeenCalledTimes(1)
+    showTab('visible')
+    await flushPromises()
+    expect(faults).toHaveBeenCalledTimes(2)
+    vi.advanceTimersByTime(120_000)
+    await flushPromises()
+    expect(faults).toHaveBeenCalledTimes(3)
   })
 })

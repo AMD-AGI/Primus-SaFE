@@ -1,7 +1,7 @@
 // What waits on a page, shown beside its entry so that it shows before the page is opened: the
 // Admin console's open faults and firing alerts, and the access requests an approver may decide.
 import { ref, watch, type Ref } from 'vue'
-import { useIntervalFn } from '@vueuse/core'
+import { useDocumentVisibility, useIntervalFn } from '@vueuse/core'
 import { getFaultsList } from '@/services/faults'
 import { getAlertSummary } from '@/services/alert'
 import { listWorkspaceAccessRequests } from '@/services/workspaceAccess'
@@ -25,9 +25,14 @@ export function usePageCounts(pages: () => string[]): Ref<Record<string, number>
   const counts = ref<Record<string, number>>({})
   const counted = () => pages().filter((page) => page in COUNTERS)
 
+  // Reads can overlap, as when the Admin console opens while a read is under way; an older read that
+  // answers last is dropped.
+  let seq = 0
   const refresh = async () => {
+    const mine = ++seq
     const wanted = counted()
     const read = await Promise.allSettled(wanted.map((page) => COUNTERS[page]()))
+    if (mine !== seq) return
     counts.value = Object.fromEntries(
       wanted.flatMap((page, i) => {
         const result = read[i]
@@ -36,7 +41,13 @@ export function usePageCounts(pages: () => string[]): Ref<Record<string, number>
     )
   }
 
+  // Each read counts as a use of the session, which identity extends on use: a hidden tab reads
+  // nothing, so a console left open still reaches the idle timeout. It reads again when shown.
+  const visibility = useDocumentVisibility()
+  const refreshShown = () => visibility.value === 'visible' && counted().length && refresh()
+
   watch(() => counted().join(), refresh, { immediate: true })
-  useIntervalFn(() => counted().length && refresh(), REFRESH_MS)
+  watch(visibility, refreshShown)
+  useIntervalFn(refreshShown, REFRESH_MS)
   return counts
 }

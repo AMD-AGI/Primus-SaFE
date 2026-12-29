@@ -82,16 +82,18 @@ export const nodeHit = (row: NodeRow): SearchHit => ({
   path: `/nodedetail?id=${encodeURIComponent(row.nodeId)}`,
 })
 
-// The workloads of the current workspace, and the nodes the Nodes page would list: all of them for
-// a system admin, those of the current workspace for anyone else. A list that cannot be read comes
-// back empty, so the other still shows.
+// The workloads of the current workspace whose ID holds the query, as the Name/ID field of the
+// workload pages searches: an ID starts with the workload's name, and `description` matches the
+// description only. The nodes are those the Nodes page would list: all of them for a system admin,
+// those of the current workspace for anyone else. A list that cannot be read comes back empty, so
+// the other still shows.
 export async function searchRemote(
   query: string,
   scope: { workspaceId?: string; allNodes: boolean },
 ): Promise<SearchResults> {
   const [workloads, nodes] = await Promise.allSettled([
     getWorkloadsList(
-      { workspaceId: scope.workspaceId, description: query, limit: REMOTE_LIMIT },
+      { workspaceId: scope.workspaceId, workloadId: query, limit: REMOTE_LIMIT },
       SILENT,
     ),
     getNodesList(

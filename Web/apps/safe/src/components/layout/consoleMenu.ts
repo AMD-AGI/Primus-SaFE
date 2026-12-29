@@ -55,10 +55,17 @@ const pagesOf = (sections: MenuSection[]): string[] =>
 
 const lists = (sections: MenuSection[], path: string) => pagesOf(sections).includes(path)
 
-// The view a page opens in. A page both views list stays in the current one; a page neither lists,
-// such as a detail page, keeps the view it was opened from.
+export const inMenu = (sections: MenuSection[]) => sections.filter((s) => !s.outside)
+
+export const accountPages = (sections: MenuSection[]): MenuEntry[] =>
+  sections.find((s) => s.outside === 'account')?.items ?? []
+
+// The view a page opens in. A page both views list stays in the current one, and so does a page of
+// the user card, which both views show; a page neither lists, such as a detail page, keeps the view
+// it was opened from.
 export function viewOfPage(menuPath: string, current: ConsoleView, menu: ConsoleMenu): ConsoleView {
-  if (lists(menu[current], menuPath)) return current
+  const fromUserCard = accountPages(menu.user).some((e) => entryPath(e.index) === menuPath)
+  if (fromUserCard || lists(menu[current], menuPath)) return current
   const other: ConsoleView = current === 'user' ? 'admin' : 'user'
   return lists(menu[other], menuPath) ? other : current
 }
@@ -98,11 +105,6 @@ const SECRETS: MenuEntry = {
   icon: menuIcons.secrets,
   dataTour: 'menu-secrets',
 }
-
-export const inMenu = (sections: MenuSection[]) => sections.filter((s) => !s.outside)
-
-export const accountPages = (sections: MenuSection[]): MenuEntry[] =>
-  sections.find((s) => s.outside === 'account')?.items ?? []
 
 const visible = (items: MenuEntry[]): MenuEntry[] =>
   items.flatMap((item) => {
