@@ -88,8 +88,7 @@ func TestValidateOpsReadCommand(t *testing.T) {
 	assert.NoError(t, validateOpsReadCommand("kubectl -n autopilot logs deploy/autopilot-provisioner --tail=200", opsReadOnMaster))
 	assert.NoError(t, validateOpsReadCommand("kubectl -n autopilot logs -l app.kubernetes.io/name=autopilot-gateway --tail=100", opsReadOnMaster))
 	assert.NoError(t, validateOpsReadCommand("kubectl -n autopilot get pods -o wide", opsReadOnMaster))
-	assert.NoError(t, validateOpsReadCommand("autopilot status", opsReadOnMaster))
-	assert.Error(t, validateOpsReadCommand("autopilot apply something", opsReadOnMaster), "autopilot is exact-only")
+	assert.Error(t, validateOpsReadCommand("autopilot status", opsReadOnMaster), "a master has no such command")
 	assert.Error(t, validateOpsReadCommand("kubectl logs -n ws-1 pod-1 -f", opsReadOnMaster))
 	assert.Error(t, validateOpsReadCommand("kubectl -n autopilot delete pod x", opsReadOnMaster))
 	assert.Error(t, validateOpsReadCommand("kubectl delete pod x", opsReadOnMaster))
@@ -157,7 +156,7 @@ func TestOpsReadSecretRef(t *testing.T) {
 	assert.Nil(t, opsReadSecretRef(nil, nil))
 }
 
-func TestResolveClusterMaster(t *testing.T) {
+func TestClusterMasters(t *testing.T) {
 	port := int32(22)
 	secret := &corev1.ObjectReference{Name: "ssh", Namespace: "default"}
 	good := &v1.Node{
@@ -176,23 +175,38 @@ func TestResolveClusterMaster(t *testing.T) {
 			ExternalRef:   &v1.NodeExternalRef{Provider: "spur", AllocationId: "a", Generation: 1},
 		},
 	}
-	h, _ := newAdminHandlerWithObjects(good, noIP, external)
+	second := good.DeepCopy()
+	second.Name = "master-2"
+	h, _ := newAdminHandlerWithObjects(good, second, noIP, external)
 
-	got, err := h.resolveClusterMaster(t.Context(), &v1.Cluster{
-		ObjectMeta: metav1.ObjectMeta{Name: "c1"},
-		Spec:       v1.ClusterSpec{ControlPlane: v1.ControlPlane{Nodes: []string{"missing", "master-noip", "master-ext", "master-ok"}}},
-	})
+	cluster := func(nodes ...string) *v1.Cluster {
+		return &v1.Cluster{ObjectMeta: metav1.ObjectMeta{Name: "c1"}, Spec: v1.ClusterSpec{ControlPlane: v1.ControlPlane{Nodes: nodes}}}
+	}
+	names := func(masters []*v1.Node) (list []string) {
+		for _, master := range masters {
+			list = append(list, master.Name)
+		}
+		return list
+	}
+	got, err := h.clusterMasters(t.Context(), cluster("missing", "master-noip", "master-ext", "master-ok", "master-2"))
 	require.NoError(t, err)
-	assert.Equal(t, "master-ok", got.Name)
+	assert.Equal(t, []string{"master-ok", "master-2"}, names(got), "every usable master, in the order of the spec")
 
-	_, err = h.resolveClusterMaster(t.Context(), nil)
-	assert.Error(t, err)
-	_, err = h.resolveClusterMaster(t.Context(), &v1.Cluster{Spec: v1.ClusterSpec{ControlPlane: v1.ControlPlane{Nodes: nil}}})
-	assert.Error(t, err)
-	_, err = h.resolveClusterMaster(t.Context(), &v1.Cluster{
-		Spec: v1.ClusterSpec{ControlPlane: v1.ControlPlane{Nodes: []string{"master-ext", "master-noip"}}},
-	})
-	assert.Error(t, err)
+	for _, unusable := range []*v1.Cluster{nil, cluster(), cluster("master-ext", "master-noip"), cluster("master-ext")} {
+		_, err = h.clusterMasters(t.Context(), unusable)
+		assert.Error(t, err)
+	}
+
+	adopted := cluster()
+	adopted.Spec.ControlPlane.SSHSecret = secret
+	adopted.Annotations = map[string]string{v1.ClusterAdoptAnnotation: v1.TrueStr, v1.ClusterAdoptControlPlaneIPsAnnotation: "10.0.1.1, 10.0.1.2"}
+	got, err = h.clusterMasters(t.Context(), adopted)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"10.0.1.1", "10.0.1.2"}, names(got), "an adopted cluster without recorded nodes")
+	assert.Equal(t, []any{"10.0.1.1", int32(22), secret}, []any{got[0].Spec.PrivateIP, *got[0].Spec.Port, got[0].Spec.SSHSecret})
+	adopted.Annotations[v1.ClusterAdoptAnnotation] = ""
+	_, err = h.clusterMasters(t.Context(), adopted)
+	assert.Error(t, err, "the declared IPs count for an adopted cluster only")
 }
 
 func TestParseOpsReadRequest(t *testing.T) {
@@ -316,8 +330,8 @@ func TestNodeOpsRead_RunsAllowlistedCommandViaMaster(t *testing.T) {
 	h, user := newAdminHandlerWithObjects(master, worker, cluster)
 	orig := opsReadRunner
 	t.Cleanup(func() { opsReadRunner = orig })
-	opsReadRunner = func(_ context.Context, _ client.Client, jump, target *v1.Node, _ *v1.Cluster, command string) (*view.OpsReadResponse, error) {
-		require.Equal(t, "master-1", jump.Name)
+	opsReadRunner = func(_ context.Context, _ client.Client, masters []*v1.Node, target *v1.Node, _ *v1.Cluster, command string) (*view.OpsReadResponse, error) {
+		require.Equal(t, "master-1", masters[0].Name)
 		require.Equal(t, "node-1", target.Name)
 		require.Equal(t, "uptime", command)
 		return &view.OpsReadResponse{ExitCode: 0, Stdout: "up 1 day\n", Target: target.Name}, nil
@@ -361,11 +375,10 @@ func TestClusterOpsRead_RunsOnMaster(t *testing.T) {
 	h, user := newAdminHandlerWithObjects(master, cluster)
 	orig := opsReadRunner
 	t.Cleanup(func() { opsReadRunner = orig })
-	opsReadRunner = func(_ context.Context, _ client.Client, jump, target *v1.Node, _ *v1.Cluster, command string) (*view.OpsReadResponse, error) {
-		require.Nil(t, jump)
-		require.Equal(t, "master-1", target.Name)
+	opsReadRunner = func(_ context.Context, _ client.Client, masters []*v1.Node, target *v1.Node, _ *v1.Cluster, command string) (*view.OpsReadResponse, error) {
+		require.Nil(t, target)
 		require.Equal(t, "kubectl get nodes -o wide", command)
-		return &view.OpsReadResponse{ExitCode: 0, Stdout: "NAME Ready\n", Target: target.Name}, nil
+		return &view.OpsReadResponse{ExitCode: 0, Stdout: "NAME Ready\n", Target: masters[0].Name}, nil
 	}
 
 	rsp := httptest.NewRecorder()
@@ -383,7 +396,7 @@ func TestClusterOpsRead_RunsOnMaster(t *testing.T) {
 	assert.Equal(t, "NAME Ready\n", got.Stdout)
 	assert.Equal(t, "master-1", got.Target)
 
-	opsReadRunner = func(context.Context, client.Client, *v1.Node, *v1.Node, *v1.Cluster, string) (*view.OpsReadResponse, error) {
+	opsReadRunner = func(context.Context, client.Client, []*v1.Node, *v1.Node, *v1.Cluster, string) (*view.OpsReadResponse, error) {
 		return &view.OpsReadResponse{Stdout: "    Environment:\n      TOKEN:  s3cret\n    Mounts:  <none>\n"}, nil
 	}
 	rsp = httptest.NewRecorder()
@@ -411,7 +424,7 @@ func TestOpsRead_OnlyForSystemAdmins(t *testing.T) {
 	h.accessController = &authority.AccessController{Client: h.Client}
 	orig := opsReadRunner
 	t.Cleanup(func() { opsReadRunner = orig })
-	opsReadRunner = func(context.Context, client.Client, *v1.Node, *v1.Node, *v1.Cluster, string) (*view.OpsReadResponse, error) {
+	opsReadRunner = func(context.Context, client.Client, []*v1.Node, *v1.Node, *v1.Cluster, string) (*view.OpsReadResponse, error) {
 		t.Error("a command ran")
 		return nil, nil
 	}
@@ -433,6 +446,34 @@ func TestOpsRead_OnlyForSystemAdmins(t *testing.T) {
 	assert.Equal(t, http.StatusUnauthorized, call(h.ClusterOpsRead, "unknown", `{"command":"kubectl get nodes"}`))
 	assert.Equal(t, http.StatusNotFound, call(h.ClusterOpsRead, admin.Name, `{"command":"kubectl get nodes"}`), "an administrator passes the check")
 	assert.Equal(t, http.StatusNotFound, call(h.NodeOpsRead, admin.Name, `{"command":"uptime"}`), "an administrator passes the check")
+}
+
+func TestOpsReadLogLines(t *testing.T) {
+	for command, kind := range map[string]opsReadKind{
+		"journalctl -n 501": opsReadOnNode, "journalctl --lines=all": opsReadOnNode, "journalctl -n 0": opsReadOnNode,
+		"journalctl -n 5 -n 99999": opsReadOnNode, "journalctl -n +5": opsReadOnNode, "crictl logs a --tail=99999": opsReadOnNode,
+		"kubectl logs a --tail=99999": opsReadOnMaster, "kubectl logs a --tail -1": opsReadOnMaster, "kubectl logs a --tail=-1": opsReadOnMaster,
+	} {
+		assert.Error(t, validateOpsReadCommand(command, kind), command)
+	}
+	kubectl := "sudo -n kubectl --kubeconfig=/etc/kubernetes/admin.conf "
+	for command, want := range map[string]string{
+		"kubectl get nodes":             kubectl + "get nodes",
+		"kubectl -n logs get pods":      kubectl + "-n logs get pods",
+		"kubectl -n x logs a":           kubectl + "-n x logs a --tail=200",
+		"kubectl logs a -n x --tail=20": kubectl + "logs a -n x --tail=20",
+		"kubectl logs a --tail 20":      kubectl + "logs a --tail 20",
+		"journalctl -u kubelet":         "sudo -n journalctl -u kubelet --lines=200",
+		"journalctl -n 20 --no-pager":   "sudo -n journalctl -n 20 --no-pager",
+		"journalctl --lines=20":         "sudo -n journalctl --lines=20",
+		"crictl logs a":                 "sudo -n crictl logs --tail=200 a",
+		"crictl logs a --tail 20":       "sudo -n crictl logs --tail 20 a",
+		"crictl ps -a":                  "sudo -n crictl ps -a",
+		"dmesg -T":                      "sudo -n dmesg -T",
+		"uptime":                        "uptime",
+	} {
+		assert.Equal(t, want, opsReadRemoteCommand(command))
+	}
 }
 
 func TestHideDescribedEnvironment(t *testing.T) {

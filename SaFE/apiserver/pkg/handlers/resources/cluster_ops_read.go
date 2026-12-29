@@ -38,24 +38,24 @@ func (h *Handler) clusterOpsRead(c *gin.Context) (interface{}, error) {
 	if err != nil {
 		return nil, err
 	}
-	master, err := h.resolveClusterMaster(ctx, cluster)
+	masters, err := h.clusterMasters(ctx, cluster)
 	if err != nil {
 		return nil, err
 	}
 
 	runCtx, cancel := context.WithTimeout(ctx, time.Duration(timeout)*time.Second)
 	defer cancel()
-	// Jump is nil: dial the master directly.
-	result, err := opsReadRunner(runCtx, h.Client, nil, master, cluster, command)
+	// Target is nil: the command runs on a master.
+	result, err := opsReadRunner(runCtx, h.Client, masters, nil, cluster, command)
 	summary := opsReadCommandSummary(command)
 	if err != nil {
 		klog.ErrorS(err, "operations agent cluster exec failed",
-			"cluster", cluster.Name, "master", master.Name, "client", opsAgentCallerID(c), "command", summary)
+			"cluster", cluster.Name, "client", opsAgentCallerID(c), "command", summary)
 		return nil, commonerrors.NewInternalError(fmt.Sprintf("ssh exec failed: %v", err))
 	}
 	result.Stdout = hideDescribedEnvironment(command, result.Stdout)
 	klog.InfoS("operations agent cluster exec",
-		"cluster", cluster.Name, "master", master.Name, "client", opsAgentCallerID(c), "command", summary,
+		"cluster", cluster.Name, "master", result.Target, "client", opsAgentCallerID(c), "command", summary,
 		"exitCode", result.ExitCode, "truncated", result.Truncated)
 	return result, nil
 }

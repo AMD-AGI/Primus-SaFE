@@ -32,7 +32,7 @@ func clusterTools() []*mcpserver.MCPTool {
 
 func clusterOpsRead() *mcpserver.MCPTool {
 	return restTool("cluster_ops_read",
-		"Run a read-only command on a cluster's data-plane master over SSH (kubectl get/describe/logs/top, autopilot). "+
+		"Run a read-only command on a cluster's data-plane master over SSH (kubectl get/describe/logs/top). "+
 			"Autopilot on crusoe lives in namespace autopilot: prefer kubectl -n autopilot logs deploy/autopilot-provisioner|gateway|... --tail=200. "+
 			"--follow and -o yaml|json are refused, and describe leaves environment variables out. "+
 			"Only a trusted operations-agent client that acts for a system administrator may call this; prefer before node_ops_read.",

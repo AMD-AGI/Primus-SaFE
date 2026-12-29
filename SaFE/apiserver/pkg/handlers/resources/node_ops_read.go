@@ -58,7 +58,7 @@ func (h *Handler) nodeOpsRead(c *gin.Context) (interface{}, error) {
 	if err != nil {
 		return nil, err
 	}
-	master, err := h.resolveClusterMaster(ctx, cluster)
+	masters, err := h.clusterMasters(ctx, cluster)
 	if err != nil {
 		return nil, err
 	}
@@ -71,15 +71,15 @@ func (h *Handler) nodeOpsRead(c *gin.Context) (interface{}, error) {
 
 	runCtx, cancel := context.WithTimeout(ctx, time.Duration(timeout)*time.Second)
 	defer cancel()
-	result, err := opsReadRunner(runCtx, h.Client, master, node, cluster, command)
+	result, err := opsReadRunner(runCtx, h.Client, masters, node, cluster, command)
 	summary := opsReadCommandSummary(command)
 	if err != nil {
 		klog.ErrorS(err, "operations agent node exec failed",
-			"node", node.Name, "master", master.Name, "client", opsAgentCallerID(c), "command", summary)
+			"node", node.Name, "client", opsAgentCallerID(c), "command", summary)
 		return nil, commonerrors.NewInternalError(fmt.Sprintf("ssh exec failed: %v", err))
 	}
 	klog.InfoS("operations agent node exec",
-		"node", node.Name, "master", master.Name, "client", opsAgentCallerID(c), "command", summary,
+		"node", node.Name, "client", opsAgentCallerID(c), "command", summary,
 		"exitCode", result.ExitCode, "truncated", result.Truncated)
 	return result, nil
 }

@@ -7,17 +7,22 @@ package resources
 
 import (
 	"bytes"
+	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"slices"
+	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 	"unicode"
 
 	"github.com/gin-gonic/gin"
 	"golang.org/x/crypto/ssh"
 	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	apitypes "k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -38,6 +43,15 @@ const (
 	opsReadSSHPassKey     = "password"
 	opsReadSSHKeyKey      = "authorize"
 	opsReadSSHRoot        = "root"
+	opsReadDefaultPort    = 22
+	// How long one host may take to answer, and a stalled one to take the kill signal.
+	opsReadConnectTimeout = 10 * time.Second
+	opsReadKillGrace      = time.Second
+	// The lines a log command returns when it names no number, and the most it may ask for.
+	opsReadDefaultLines = 200
+	opsReadMaxLines     = 500
+	// The administrator's kubeconfig of a control-plane node, as the resource manager reads it.
+	opsReadKubeConfig = "/etc/kubernetes/admin.conf"
 )
 
 // opsReadKind selects which allowlist a command is checked against.
@@ -82,8 +96,6 @@ var masterOpsReadExact = map[string]struct{}{
 	"kubectl -n autopilot get deploy,pods,svc":             {},
 	"kubectl -n autopilot get deploy,pods":                 {},
 	"kubectl -n autopilot get pods -o wide":                {},
-	"autopilot version":                                    {},
-	"autopilot status":                                     {},
 }
 
 // masterKubectlVerbs are the only kubectl verbs ops-read may run on a master.
@@ -214,6 +226,68 @@ func opsReadCommandSummary(command string) string {
 	return fmt.Sprintf("%s (+%d args)", fields[0], len(fields)-1)
 }
 
+// opsReadRemoteCommand is the command as the host runs it: with the rights it needs, whatever account
+// the SSH secret names, with the kubeconfig of the platform, and with a limit for a log without one.
+func opsReadRemoteCommand(command string) string {
+	fields := strings.Fields(command)
+	switch {
+	case len(fields) == 0:
+		return command
+	case fields[0] == "kubectl":
+		args := strings.Join(fields[1:], " ")
+		if kubectlVerb(fields) == "logs" && !limitsLines(fields[1:], "--tail") {
+			args += fmt.Sprintf(" --tail=%d", opsReadDefaultLines)
+		}
+		return fmt.Sprintf("sudo -n kubectl --kubeconfig=%s %s", opsReadKubeConfig, args)
+	case fields[0] == "crictl" && len(fields) > 2 && fields[1] == "logs":
+		// crictl takes its flags before the container only.
+		id, flags := fields[2], fields[3:]
+		if !limitsLines(flags, "--tail") {
+			flags = append(flags, fmt.Sprintf("--tail=%d", opsReadDefaultLines))
+		}
+		return fmt.Sprintf("sudo -n crictl logs %s %s", strings.Join(flags, " "), id)
+	case fields[0] == "journalctl" && !limitsLines(fields[1:], "-n", "--lines"):
+		return fmt.Sprintf("sudo -n %s --lines=%d", command, opsReadDefaultLines)
+	case fields[0] == "journalctl", fields[0] == "crictl", fields[0] == "dmesg":
+		return "sudo -n " + command
+	}
+	return command
+}
+
+// limitsLines reports whether one of the flags is among the arguments.
+func limitsLines(args []string, flags ...string) bool {
+	return slices.ContainsFunc(args, func(arg string) bool {
+		name, _, _ := strings.Cut(arg, "=")
+		return slices.Contains(flags, name)
+	})
+}
+
+// opsReadLineFlags are the flags of the host log commands that limit the lines.
+var opsReadLineFlags = map[string]struct{}{"--tail": {}, "--lines": {}, "-n": {}}
+
+// opsReadLinesOK accepts a number of lines from 1 to the most a log command may ask for.
+func opsReadLinesOK(value string) error {
+	if n, err := strconv.Atoi(value); err != nil || n < 1 || n > opsReadMaxLines || value[0] == '+' {
+		return commonerrors.NewBadRequest(fmt.Sprintf("a log command takes 1 to %d lines", opsReadMaxLines))
+	}
+	return nil
+}
+
+// kubectlVerb is the first verb of a kubectl command that passed the allowlist.
+func kubectlVerb(fields []string) string {
+	for i := 1; i < len(fields); i++ {
+		name, _, hasEq := strings.Cut(fields[i], "=")
+		if _, ok := kubectlGlobalFlagsTakingValue[name]; ok && !hasEq {
+			i++
+			continue
+		}
+		if !strings.HasPrefix(name, "-") {
+			return name
+		}
+	}
+	return ""
+}
+
 // parseOpsReadRequest binds and validates timeout; command allowlist is checked by kind.
 func parseOpsReadRequest(c *gin.Context, kind opsReadKind) (command string, timeout int, err error) {
 	req := &view.OpsReadRequest{}
@@ -318,15 +392,20 @@ func validateFlagAllowlist(args []string, takingValue, bare map[string]struct{},
 		if _, ok := takingValue[name]; !ok {
 			return commonerrors.NewBadRequest("command uses a disallowed journal/log flag")
 		}
-		if hasEq {
-			if strings.TrimSpace(val) == "" {
+		if !hasEq {
+			i++
+			if i >= len(args) || strings.HasPrefix(args[i], "-") {
 				return commonerrors.NewBadRequest("command uses a disallowed journal/log flag")
 			}
-			continue
+			val = args[i]
 		}
-		i++
-		if i >= len(args) || strings.HasPrefix(args[i], "-") {
+		if val == "" {
 			return commonerrors.NewBadRequest("command uses a disallowed journal/log flag")
+		}
+		if _, ok := opsReadLineFlags[name]; ok {
+			if err := opsReadLinesOK(val); err != nil {
+				return err
+			}
 		}
 	}
 	return nil
@@ -517,7 +596,7 @@ func validateKubectlLogs(args []string) error {
 		if !strings.HasPrefix(f, "-") {
 			continue
 		}
-		name, _, hasEq := strings.Cut(f, "=")
+		name, val, hasEq := strings.Cut(f, "=")
 		switch name {
 		case "-n", "--namespace", "-c", "--container", "--tail", "--since", "--since-time",
 			"--limit-bytes", "-l", "--selector", "--request-timeout":
@@ -525,6 +604,12 @@ func validateKubectlLogs(args []string) error {
 				i++
 				if i >= len(args) || strings.HasPrefix(args[i], "-") {
 					return commonerrors.NewBadRequest("command uses a disallowed kubectl verb or flag")
+				}
+				val = args[i]
+			}
+			if name == "--tail" {
+				if err := opsReadLinesOK(val); err != nil {
+					return err
 				}
 			}
 		case "--timestamps", "--prefix", "--all-containers", "-p", "--previous":
@@ -585,38 +670,59 @@ func validateKubectlSimpleRead(args []string) error {
 	return nil
 }
 
-// resolveClusterMaster picks the first control-plane node of a cluster that has an SSH address.
-func (h *Handler) resolveClusterMaster(ctx context.Context, cluster *v1.Cluster) (*v1.Node, error) {
+// clusterMasters lists the control-plane nodes of a cluster that have an SSH address and secret, in
+// the order of the spec. An adopted cluster that has no recorded nodes yet has those of its declared
+// control-plane IPs instead.
+func (h *Handler) clusterMasters(ctx context.Context, cluster *v1.Cluster) ([]*v1.Node, error) {
 	if cluster == nil {
 		return nil, commonerrors.NewBadRequest("cluster is required")
 	}
 	if len(cluster.Spec.ControlPlane.Nodes) == 0 {
+		if masters := declaredMasters(cluster); len(masters) > 0 {
+			return masters, nil
+		}
 		return nil, commonerrors.NewBadRequest("the cluster has no control-plane nodes to jump through")
 	}
+	var masters []*v1.Node
 	var lastErr error
 	for _, name := range cluster.Spec.ControlPlane.Nodes {
 		node, err := h.getAdminNode(ctx, name)
-		if err != nil {
+		switch {
+		case err != nil:
 			lastErr = err
-			continue
-		}
-		if node.DeclaresExternalLifecycle() {
-			continue
-		}
-		if node.Spec.PrivateIP == "" || node.Spec.Port == nil {
+		case node.DeclaresExternalLifecycle():
+		case node.Spec.PrivateIP == "" || node.Spec.Port == nil:
 			lastErr = commonerrors.NewBadRequest(fmt.Sprintf("control-plane node %s has no SSH address", name))
-			continue
-		}
-		if node.Spec.SSHSecret == nil && cluster.Spec.ControlPlane.SSHSecret == nil {
+		case opsReadSecretRef(node, cluster) == nil:
 			lastErr = commonerrors.NewBadRequest(fmt.Sprintf("control-plane node %s has no SSH secret", name))
-			continue
+		default:
+			masters = append(masters, node)
 		}
-		return node, nil
+	}
+	if len(masters) > 0 {
+		return masters, nil
 	}
 	if lastErr != nil {
 		return nil, lastErr
 	}
 	return nil, commonerrors.NewBadRequest("no reachable control-plane node for SSH")
+}
+
+// declaredMasters builds in-memory nodes from the control-plane IPs that an adopted cluster declares.
+func declaredMasters(cluster *v1.Cluster) []*v1.Node {
+	secret := cluster.Spec.ControlPlane.SSHSecret
+	if !v1.IsAdoptedCluster(cluster) || !cluster.GetDeletionTimestamp().IsZero() || secret == nil {
+		return nil
+	}
+	port := int32(opsReadDefaultPort)
+	var masters []*v1.Node
+	for _, ip := range v1.GetAdoptControlPlaneIPs(cluster) {
+		masters = append(masters, &v1.Node{
+			ObjectMeta: metav1.ObjectMeta{Name: ip},
+			Spec:       v1.NodeSpec{PrivateIP: ip, Port: &port, SSHSecret: secret},
+		})
+	}
+	return masters
 }
 
 // opsReadSecretRef prefers the node secret, then the cluster control-plane secret.
@@ -636,110 +742,129 @@ type opsReadSessionClient interface {
 	Close() error
 }
 
-// runOpsReadSSH dials target, optionally through jump, and runs the allowlisted command.
-func runOpsReadSSH(ctx context.Context, cli client.Client, jump, target *v1.Node, cluster *v1.Cluster, command string) (*view.OpsReadResponse, error) {
-	client, err := opsReadDial(ctx, cli, jump, target, cluster)
+// runOpsReadSSH runs the allowlisted command on target through one of the masters, or on one of the
+// masters when target is nil. At the end of ctx the transport is closed, which ends every wait here.
+func runOpsReadSSH(ctx context.Context, cli client.Client, masters []*v1.Node, target *v1.Node, cluster *v1.Cluster, command string) (*view.OpsReadResponse, error) {
+	client, host, err := opsReadConnect(ctx, cli, masters, target, cluster)
 	if err != nil {
 		return nil, err
 	}
 	defer client.Close()
+	var running atomic.Pointer[ssh.Session]
+	stop := context.AfterFunc(ctx, func() {
+		killOpsReadSession(running.Load())
+		_ = client.Close()
+	})
+	defer stop()
 
 	session, err := client.NewSession()
 	if err != nil {
-		return nil, err
+		return nil, cmp.Or(ctx.Err(), err)
 	}
-	defer session.Close()
-
+	running.Store(session)
 	var stdout, stderr bytes.Buffer
 	session.Stdout = &limitedWriter{buf: &stdout, limit: opsReadOutputLimit}
 	session.Stderr = &limitedWriter{buf: &stderr, limit: opsReadOutputLimit}
-
-	done := make(chan error, 1)
-	go func() { done <- session.Run(command) }()
-	select {
-	case <-ctx.Done():
-		// Closing the channel alone does not always stop a non-TTY remote process.
-		_ = session.Signal(ssh.SIGKILL)
-		_ = session.Close()
-		_ = client.Close()
+	err = session.Run(opsReadRemoteCommand(command))
+	if ctx.Err() != nil {
 		return nil, ctx.Err()
-	case err := <-done:
-		resp := &view.OpsReadResponse{
-			Stdout:    stdout.String(),
-			Stderr:    stderr.String(),
-			Truncated: stdout.Len() >= opsReadOutputLimit || stderr.Len() >= opsReadOutputLimit,
-			Target:    target.Name,
-		}
-		if err == nil {
-			return resp, nil
-		}
-		if ee, ok := err.(*ssh.ExitError); ok {
-			resp.ExitCode = ee.ExitStatus()
-			return resp, nil
-		}
+	}
+	resp := &view.OpsReadResponse{
+		Stdout:    stdout.String(),
+		Stderr:    stderr.String(),
+		Truncated: stdout.Len() >= opsReadOutputLimit || stderr.Len() >= opsReadOutputLimit,
+		Target:    host.Name,
+	}
+	var exit *ssh.ExitError
+	if errors.As(err, &exit) {
+		resp.ExitCode = exit.ExitStatus()
+		return resp, nil
+	}
+	if err != nil {
 		return nil, err
 	}
+	return resp, nil
 }
 
-// opsReadDial opens SSH to target. When jump is set and is not the same host, it tunnels through jump.
-// Dial and handshake observe ctx so a stuck TCP or SSH handshake cannot outlive the request timeout.
-func opsReadDial(ctx context.Context, cli client.Client, jump, target *v1.Node, cluster *v1.Cluster) (opsReadSessionClient, error) {
-	if target == nil {
-		return nil, fmt.Errorf("target node is required")
+// killOpsReadSession asks the host to kill the command, since closing the connection does not always
+// stop it. A stalled connection gets a moment only.
+func killOpsReadSession(session *ssh.Session) {
+	if session == nil {
+		return
 	}
-	targetCfg, targetAddr, err := opsReadSSHConfig(ctx, cli, opsReadSecretRef(target, cluster), target.Spec.PrivateIP, target.Spec.Port)
-	if err != nil {
-		return nil, err
-	}
-
-	if jump == nil || sameOpsReadHost(jump, target) {
-		return opsReadSSHDialContext(ctx, targetAddr, targetCfg)
-	}
-
-	jumpCfg, jumpAddr, err := opsReadSSHConfig(ctx, cli, opsReadSecretRef(jump, cluster), jump.Spec.PrivateIP, jump.Spec.Port)
-	if err != nil {
-		return nil, err
-	}
-	jumpClient, err := opsReadSSHDialContext(ctx, jumpAddr, jumpCfg)
-	if err != nil {
-		return nil, fmt.Errorf("dial jump %s: %w", jumpAddr, err)
-	}
-
-	type dialResult struct {
-		conn net.Conn
-		err  error
-	}
-	ch := make(chan dialResult, 1)
+	sent := make(chan struct{})
 	go func() {
-		conn, err := jumpClient.Dial("tcp", targetAddr)
-		ch <- dialResult{conn, err}
+		_ = session.Signal(ssh.SIGKILL)
+		close(sent)
 	}()
-	var conn net.Conn
 	select {
-	case <-ctx.Done():
-		_ = jumpClient.Close()
-		return nil, ctx.Err()
-	case r := <-ch:
-		if r.err != nil {
-			_ = jumpClient.Close()
-			return nil, fmt.Errorf("dial %s via jump %s: %w", targetAddr, jump.Name, r.err)
-		}
-		conn = r.conn
+	case <-sent:
+	case <-time.After(opsReadKillGrace):
 	}
-	ncc, chans, reqs, err := opsReadNewClientConn(ctx, conn, targetAddr, targetCfg)
-	if err != nil {
-		_ = conn.Close()
-		_ = jumpClient.Close()
-		return nil, err
-	}
-	// Keep the jump client open for the life of the target client by wrapping Close.
-	return &jumpHeldClient{Client: ssh.NewClient(ncc, chans, reqs), jump: jumpClient}, nil
 }
 
-// opsReadSSHDialContext dials TCP under ctx and completes the SSH handshake under the same deadline.
+// opsReadConnect opens SSH to target through the first master that answers, or to that master itself
+// when target is nil, and returns the host it reached. Only a master that does not answer makes it
+// try the next one.
+func opsReadConnect(ctx context.Context, cli client.Client, masters []*v1.Node, target *v1.Node, cluster *v1.Cluster) (opsReadSessionClient, *v1.Node, error) {
+	lastErr := fmt.Errorf("no control-plane node to connect to")
+	for _, master := range masters {
+		if ctx.Err() != nil {
+			break
+		}
+		if target != nil && sameOpsReadHost(master, target) {
+			master = target
+		}
+		client, err := opsReadDialNode(ctx, cli, master, cluster)
+		if err != nil {
+			lastErr = fmt.Errorf("dial control-plane node %s: %w", master.Name, err)
+			continue
+		}
+		if target == nil || master == target {
+			return client, master, nil
+		}
+		held, err := opsReadDialThrough(ctx, cli, client, target, cluster)
+		if err != nil {
+			_ = client.Close()
+			return nil, nil, fmt.Errorf("dial %s via %s: %w", target.Name, master.Name, err)
+		}
+		return held, target, nil
+	}
+	return nil, nil, cmp.Or(ctx.Err(), lastErr)
+}
+
+// opsReadDialNode opens SSH to a node directly.
+func opsReadDialNode(ctx context.Context, cli client.Client, node *v1.Node, cluster *v1.Cluster) (*ssh.Client, error) {
+	cfg, addr, err := opsReadSSHConfig(ctx, cli, opsReadSecretRef(node, cluster), node.Spec.PrivateIP, node.Spec.Port)
+	if err != nil {
+		return nil, err
+	}
+	return opsReadSSHDialContext(ctx, addr, cfg)
+}
+
+// opsReadDialThrough opens SSH to target through the connection to a master.
+func opsReadDialThrough(ctx context.Context, cli client.Client, jump *ssh.Client, target *v1.Node, cluster *v1.Cluster) (opsReadSessionClient, error) {
+	cfg, addr, err := opsReadSSHConfig(ctx, cli, opsReadSecretRef(target, cluster), target.Spec.PrivateIP, target.Spec.Port)
+	if err != nil {
+		return nil, err
+	}
+	conn, err := jump.DialContext(ctx, "tcp", addr)
+	if err != nil {
+		return nil, err
+	}
+	ncc, chans, reqs, err := opsReadNewClientConn(ctx, conn, addr, cfg)
+	if err != nil {
+		return nil, err
+	}
+	return &jumpHeldClient{Client: ssh.NewClient(ncc, chans, reqs), jump: jump}, nil
+}
+
+// opsReadSSHDialContext dials TCP and completes the SSH handshake, both within ctx and the time one
+// host has to answer.
 func opsReadSSHDialContext(ctx context.Context, addr string, cfg *ssh.ClientConfig) (*ssh.Client, error) {
-	d := net.Dialer{Timeout: 10 * time.Second}
-	raw, err := d.DialContext(ctx, "tcp", addr)
+	ctx, cancel := context.WithTimeout(ctx, opsReadConnectTimeout)
+	defer cancel()
+	raw, err := (&net.Dialer{}).DialContext(ctx, "tcp", addr)
 	if err != nil {
 		return nil, err
 	}
@@ -778,9 +903,11 @@ type jumpHeldClient struct {
 	jump *ssh.Client
 }
 
+// Close ends the connection to the jump host first: closing the one inside it writes to that
+// connection, and waits when it is stalled.
 func (c *jumpHeldClient) Close() error {
-	err := c.Client.Close()
-	_ = c.jump.Close()
+	err := c.jump.Close()
+	_ = c.Client.Close()
 	return err
 }
 

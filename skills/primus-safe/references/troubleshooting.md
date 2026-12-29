@@ -24,7 +24,7 @@ Always start from the workload detail: `workload_get`. Fields that matter: `phas
 4. Registry unreachable from the cluster (proxy/DNS/firewall): ask the cluster admin; a different mirror may be needed.
 
 ## Node unhealthy / unavailable
-1. Prefer `cluster_ops_read` on the node's cluster (kubectl get/describe nodes, pods, events; autopilot status) before logging into the host.
+1. Prefer `cluster_ops_read` on the node's cluster (kubectl get/describe nodes, pods, events) before logging into the host.
 2. `node_get`: `phase` (Ready vs SSHFailed, ManagedFailed, ...), `available`, `message`.
 3. `available=false` with taints: a health check failed (GPU, RDMA, storage monitor) or the node is cordoned/draining or reserved. The taint name identifies the failing monitor.
 4. Recent history: `opsjob_list` with `type` reboot / preflight (no node filter: match the node in each job's inputs); `node_reboot_logs`; `node_pod_logs` for the node agent pod. Host-level checks on a managed node: `node_ops_read` (external nodes are refused).
