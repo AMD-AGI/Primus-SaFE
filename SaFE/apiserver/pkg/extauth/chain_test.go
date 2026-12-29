@@ -272,6 +272,10 @@ func TestScopeAllows(t *testing.T) {
 		{"read: a workload that is called exec", []string{ScopeRead}, http.MethodGet, "/api/v1/workloads/exec", nil, true},
 		{"read: keep-alive", []string{ScopeRead}, http.MethodGet, "/api/v1/workloads", http.Header{"Connection": {"keep-alive"}}, true},
 		{"read: upgrade-insecure-requests is not an upgrade", []string{ScopeRead}, http.MethodGet, "/api/v1/workloads", http.Header{"Upgrade-Insecure-Requests": {"1"}}, true},
+		{"read: cluster ops-exec", []string{ScopeRead}, http.MethodPost, "/api/v1/clusters/c1/ops-exec", nil, true},
+		{"read: node ops-exec", []string{ScopeRead}, http.MethodPost, "/api/v1/nodes/n1/ops-exec", nil, true},
+		{"read: ops-exec path tricks", []string{ScopeRead}, http.MethodPost, "/api/v1/clusters/c1/../c1/ops-exec", nil, true},
+		{"llm: ops-exec", []string{ScopeLLM}, http.MethodPost, "/api/v1/clusters/c1/ops-exec", nil, false},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			r := httptest.NewRequest(tt.method, tt.path, nil)

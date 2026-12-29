@@ -194,8 +194,13 @@ func interactiveRoute(urlPath string) bool {
 
 // ReadOnly reports whether a request only reads. The HTTP method is not enough: a GET
 // that upgrades into a shell reads nothing. A request is read-only when its method is
-// GET or HEAD and it is not Interactive.
+// GET or HEAD and it is not Interactive, or when it is the operations-agent ops-exec
+// POST (allowlisted command over SSH; the handler still refuses every caller that is
+// not in ops_agent.client_ids).
 func ReadOnly(r *http.Request) bool {
+	if r.Method == http.MethodPost && strings.HasSuffix(path.Clean("/"+r.URL.Path), "/ops-exec") {
+		return true
+	}
 	return (r.Method == http.MethodGet || r.Method == http.MethodHead) && !Interactive(r)
 }
 
