@@ -28,7 +28,7 @@ func (h *Handler) clusterOpsExec(c *gin.Context) (interface{}, error) {
 	if !opsAgentCallerAllowed(c) {
 		return nil, commonerrors.NewForbidden("only a trusted operations agent client may run commands on cluster masters")
 	}
-	command, timeout, err := parseOpsExecRequest(c)
+	command, timeout, err := parseOpsExecRequest(c, opsExecOnMaster)
 	if err != nil {
 		return nil, err
 	}
