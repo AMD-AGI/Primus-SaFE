@@ -84,7 +84,7 @@ func InitCustomRouters(e *gin.Engine, h *Handler) {
 			nodes.PATCH(fmt.Sprintf("/:%s", common.Name), middleware.Audit("node"), h.PatchNode)
 			nodes.GET(fmt.Sprintf("/:%s/logs", common.Name), h.GetNodePodLog)
 			nodes.GET(fmt.Sprintf("/:%s/reboot/logs", common.Name), h.ListNodeRebootLog)
-			nodes.POST(fmt.Sprintf("/:%s/ops-exec", common.Name), middleware.AuditRead("node-ops-exec", "command"), h.NodeOpsExec)
+			nodes.POST(fmt.Sprintf("/:%s/ops-read", common.Name), middleware.AuditRead("node-ops-read", "command"), h.NodeOpsRead)
 			nodes.GET("", h.ListNode)
 			nodes.GET(fmt.Sprintf("/:%s", common.Name), h.GetNode)
 			nodes.GET("/export", h.ExportNode)
@@ -161,7 +161,7 @@ func InitCustomRouters(e *gin.Engine, h *Handler) {
 			clusters.POST(fmt.Sprintf("/:%s/dataplane/v1/*%s", common.Name, dataplanePathParam), middleware.AuditRead("dataplane"), h.ProxyDataplane)
 			clusters.GET(fmt.Sprintf("/:%s/gpu-aggregation/:%s/hourly-stats", common.Name, gpuDimensionParam), h.GetGPUHourlyStats)
 			clusters.GET(fmt.Sprintf("/:%s/storagenodes", common.Name), h.ListStorageNode)
-			clusters.POST(fmt.Sprintf("/:%s/ops-exec", common.Name), middleware.AuditRead("cluster-ops-exec", "command"), h.ClusterOpsExec)
+			clusters.POST(fmt.Sprintf("/:%s/ops-read", common.Name), middleware.AuditRead("cluster-ops-read", "command"), h.ClusterOpsRead)
 		}
 
 		// ==================== Storage Clusters ====================

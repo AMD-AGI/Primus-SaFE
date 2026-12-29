@@ -1172,10 +1172,10 @@ func TestNodePodLogs_ShortReplyIsUntouched(t *testing.T) {
 var wantReadOnlyTools = []string{
 	"addon_get", "addon_list",
 	"apikey_current", "apikey_list",
-	"cluster_get", "cluster_gpu_stats", "cluster_list", "cluster_logs", "cluster_ops_exec", "cluster_storage_nodes",
+	"cluster_get", "cluster_gpu_stats", "cluster_list", "cluster_logs", "cluster_ops_read", "cluster_storage_nodes",
 	"fault_list",
 	"flavor_avail", "flavor_get", "flavor_list",
-	"node_export", "node_get", "node_list", "node_ops_exec", "node_pod_logs", "node_reboot_logs", "node_status",
+	"node_export", "node_get", "node_list", "node_ops_read", "node_pod_logs", "node_reboot_logs", "node_status",
 	"opsjob_get", "opsjob_list",
 	"secret_get", "secret_list",
 	"service_logs",
@@ -1273,7 +1273,7 @@ func TestToolsList_ReadOnlyHintMatchesTheClassification(t *testing.T) {
 // isReadRequest says whether an API request cannot change state. Several POST routes are
 // reads: the searches for events, logs, the context of a log line, the runner
 // controller's log and the logs of a platform service take their query as a body; the
-// operations-agent ops-exec routes run an allowlisted read-only command over SSH.
+// operations-agent ops-read routes run an allowlisted read-only command over SSH.
 func isReadRequest(r recordedRequest) bool {
 	if r.Method == http.MethodGet {
 		return true
@@ -1281,7 +1281,7 @@ func isReadRequest(r recordedRequest) bool {
 	if r.Method == http.MethodPost && strings.HasPrefix(r.Path, "/service/") && strings.HasSuffix(r.Path, "/logs") {
 		return true
 	}
-	if r.Method == http.MethodPost && strings.HasSuffix(r.Path, "/ops-exec") {
+	if r.Method == http.MethodPost && strings.HasSuffix(r.Path, "/ops-read") {
 		return true
 	}
 	if r.Method != http.MethodPost || !strings.HasPrefix(r.Path, "/workloads/") {

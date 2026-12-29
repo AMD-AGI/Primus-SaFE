@@ -350,7 +350,7 @@ func auditHandler(resourceType, explicitAction string) gin.HandlerFunc {
 // the path, and the body of a POST, which is the query (a log search, PromQL), cut
 // and redacted as other request bodies are; each request is one row.
 // Optional redactFields name JSON members whose string values are redacted in full
-// (ops-exec "command" may embed --token=… that JSON-key redaction would miss).
+// (ops-read "command" may embed --token=… that JSON-key redaction would miss).
 func AuditRead(resourceType string, redactFields ...string) gin.HandlerFunc {
 	if !commonconfig.IsDBEnable() {
 		return func(c *gin.Context) { c.Next() }

@@ -28,29 +28,29 @@ import (
 )
 
 const (
-	opsExecDefaultTimeout = 30
-	opsExecMaxTimeout     = 60
-	opsExecOutputLimit    = 64 * 1024
-	opsExecMaxCommandLen  = 512
-	opsExecSSHUserKey     = "username"
-	opsExecSSHPassKey     = "password"
-	opsExecSSHKeyKey      = "authorize"
-	opsExecSSHRoot        = "root"
+	opsReadDefaultTimeout = 30
+	opsReadMaxTimeout     = 60
+	opsReadOutputLimit    = 64 * 1024
+	opsReadMaxCommandLen  = 512
+	opsReadSSHUserKey     = "username"
+	opsReadSSHPassKey     = "password"
+	opsReadSSHKeyKey      = "authorize"
+	opsReadSSHRoot        = "root"
 )
 
-// opsExecKind selects which allowlist a command is checked against.
-type opsExecKind int
+// opsReadKind selects which allowlist a command is checked against.
+type opsReadKind int
 
 const (
-	opsExecOnMaster opsExecKind = iota
-	opsExecOnNode
+	opsReadOnMaster opsReadKind = iota
+	opsReadOnNode
 )
 
 // Shell metacharacters that would let a command escape the allowlist into a shell pipeline.
-const opsExecShellMeta = ";|&`$()<>\n\r\\"
+const opsReadShellMeta = ";|&`$()<>\n\r\\"
 
-// nodeOpsExecExact is the exact host commands allowed on a managed worker (or master as host).
-var nodeOpsExecExact = map[string]struct{}{
+// nodeOpsReadExact is the exact host commands allowed on a managed worker (or master as host).
+var nodeOpsReadExact = map[string]struct{}{
 	"uname -a":                    {},
 	"uptime":                      {},
 	"hostname":                    {},
@@ -68,22 +68,22 @@ var nodeOpsExecExact = map[string]struct{}{
 	"crictl ps -a":                {},
 }
 
-// nodeOpsExecPrefixes allows parameterized read-only log commands on a managed node.
-var nodeOpsExecPrefixes = []string{
+// nodeOpsReadPrefixes allows parameterized read-only log commands on a managed node.
+var nodeOpsReadPrefixes = []string{
 	"journalctl ",
 	"dmesg ",
 	"crictl logs ",
 }
 
 // Forbidden fragments inside an otherwise prefix-matched node log command.
-var nodeOpsExecDeniedTokens = []string{
+var nodeOpsReadDeniedTokens = []string{
 	" --vacuum", " --rotate", " --flush", " --sync",
 	" -f ", " --follow", // follow streams until timeout; prefer a bounded -n / --since
 	" --user-unit=", // keep to host/system journals for ops diagnosis
 }
 
-// masterOpsExecExact is the short fixed list for data-plane master diagnosis.
-var masterOpsExecExact = map[string]struct{}{
+// masterOpsReadExact is the short fixed list for data-plane master diagnosis.
+var masterOpsReadExact = map[string]struct{}{
 	"kubectl version --client=false":                       {},
 	"kubectl get nodes -o wide":                            {},
 	"kubectl get nodes":                                    {},
@@ -101,14 +101,14 @@ var masterOpsExecExact = map[string]struct{}{
 	"autopilot status":  {},
 }
 
-// masterKubectlVerbs are the only kubectl verbs ops-exec may run on a master.
+// masterKubectlVerbs are the only kubectl verbs ops-read may run on a master.
 var masterKubectlVerbs = map[string]struct{}{
 	"get": {}, "describe": {}, "logs": {}, "top": {}, "explain": {},
 	"api-resources": {}, "api-versions": {}, "version": {}, "cluster-info": {},
 }
 
 // Forbidden token fragments inside an otherwise accepted kubectl command.
-var masterOpsExecDeniedTokens = []string{
+var masterOpsReadDeniedTokens = []string{
 	" apply", " create", " delete", " edit", " patch", " replace", " scale",
 	" rollout", " cordon", " uncordon", " drain", " taint", " label ", " annotate ",
 	" exec", " attach", " cp ", " run ", " auth can-i",
@@ -123,8 +123,8 @@ var kubectlGlobalFlagsTakingValue = map[string]struct{}{
 	"--request-timeout": {}, "--v": {},
 }
 
-// opsExecRunner runs one command through SSH. Tests replace it.
-var opsExecRunner = runOpsExecSSH
+// opsReadRunner runs one command through SSH. Tests replace it.
+var opsReadRunner = runOpsReadSSH
 
 // opsAgentCallerAllowed reports whether the request is from a configured operations-agent client.
 // Only VerifiedActorClient (Identity.ActorClient) counts: never ActorClientId (may be a subject)
@@ -150,10 +150,10 @@ func opsAgentCallerID(c *gin.Context) string {
 	return strings.TrimSpace(c.GetString(common.VerifiedActorClient))
 }
 
-// opsExecCommandSummary is safe for logs and audit: the binary name and arg count only.
+// opsReadCommandSummary is safe for logs and audit: the binary name and arg count only.
 // Full argv can carry --token / passwords and must not be stored. Leading KEY=value
 // assignments (shell env form) are skipped so a credential never becomes the "binary".
-func opsExecCommandSummary(command string) string {
+func opsReadCommandSummary(command string) string {
 	fields := strings.Fields(command)
 	i := 0
 	for i < len(fields) {
@@ -174,35 +174,35 @@ func opsExecCommandSummary(command string) string {
 	return fmt.Sprintf("%s (+%d args)", fields[0], len(fields)-1)
 }
 
-// parseOpsExecRequest binds and validates timeout; command allowlist is checked by kind.
-func parseOpsExecRequest(c *gin.Context, kind opsExecKind) (command string, timeout int, err error) {
-	req := &view.OpsExecRequest{}
+// parseOpsReadRequest binds and validates timeout; command allowlist is checked by kind.
+func parseOpsReadRequest(c *gin.Context, kind opsReadKind) (command string, timeout int, err error) {
+	req := &view.OpsReadRequest{}
 	if err = c.ShouldBindJSON(req); err != nil {
 		return "", 0, commonerrors.NewBadRequest(err.Error())
 	}
 	command = strings.TrimSpace(req.Command)
-	if err = validateOpsExecCommand(command, kind); err != nil {
+	if err = validateOpsReadCommand(command, kind); err != nil {
 		return "", 0, err
 	}
 	timeout = req.TimeoutSeconds
 	if timeout <= 0 {
-		timeout = opsExecDefaultTimeout
+		timeout = opsReadDefaultTimeout
 	}
-	if timeout > opsExecMaxTimeout {
-		timeout = opsExecMaxTimeout
+	if timeout > opsReadMaxTimeout {
+		timeout = opsReadMaxTimeout
 	}
 	return command, timeout, nil
 }
 
-// validateOpsExecCommand enforces the short allowlist for the target kind.
-func validateOpsExecCommand(command string, kind opsExecKind) error {
+// validateOpsReadCommand enforces the short allowlist for the target kind.
+func validateOpsReadCommand(command string, kind opsReadKind) error {
 	if command == "" {
 		return commonerrors.NewBadRequest("command is required")
 	}
-	if len(command) > opsExecMaxCommandLen {
+	if len(command) > opsReadMaxCommandLen {
 		return commonerrors.NewBadRequest("command is too long")
 	}
-	if strings.ContainsAny(command, opsExecShellMeta) {
+	if strings.ContainsAny(command, opsReadShellMeta) {
 		return commonerrors.NewBadRequest("command must not contain shell metacharacters")
 	}
 	for _, r := range command {
@@ -211,35 +211,35 @@ func validateOpsExecCommand(command string, kind opsExecKind) error {
 		}
 	}
 	switch kind {
-	case opsExecOnNode:
-		if _, ok := nodeOpsExecExact[command]; ok {
+	case opsReadOnNode:
+		if _, ok := nodeOpsReadExact[command]; ok {
 			return nil
 		}
-		for _, p := range nodeOpsExecPrefixes {
+		for _, p := range nodeOpsReadPrefixes {
 			if strings.HasPrefix(command, p) {
-				if err := denyOpsExecTokens(command, nodeOpsExecDeniedTokens, "command uses a disallowed journal/log flag"); err != nil {
+				if err := denyOpsReadTokens(command, nodeOpsReadDeniedTokens, "command uses a disallowed journal/log flag"); err != nil {
 					return err
 				}
 				return nil
 			}
 		}
 		return commonerrors.NewBadRequest("command is not on the node read-only allowlist")
-	case opsExecOnMaster:
-		if _, ok := masterOpsExecExact[command]; ok {
+	case opsReadOnMaster:
+		if _, ok := masterOpsReadExact[command]; ok {
 			return nil
 		}
 		if strings.HasPrefix(command, "kubectl ") {
 			if !kubectlReadOnlyVerb(command) {
 				return commonerrors.NewBadRequest("command is not on the master read-only allowlist")
 			}
-			if err := denyOpsExecTokens(command, masterOpsExecDeniedTokens, "command uses a disallowed kubectl verb or flag"); err != nil {
+			if err := denyOpsReadTokens(command, masterOpsReadDeniedTokens, "command uses a disallowed kubectl verb or flag"); err != nil {
 				return err
 			}
 			return nil
 		}
 		return commonerrors.NewBadRequest("command is not on the master read-only allowlist")
 	default:
-		return commonerrors.NewBadRequest("unknown ops-exec target")
+		return commonerrors.NewBadRequest("unknown ops-read target")
 	}
 }
 
@@ -270,8 +270,8 @@ func kubectlReadOnlyVerb(command string) bool {
 	return false
 }
 
-// denyOpsExecTokens refuses a command when a denied fragment appears (padded so edge tokens match).
-func denyOpsExecTokens(command string, denied []string, message string) error {
+// denyOpsReadTokens refuses a command when a denied fragment appears (padded so edge tokens match).
+func denyOpsReadTokens(command string, denied []string, message string) error {
 	lower := " " + strings.ToLower(command) + " "
 	for _, d := range denied {
 		if strings.Contains(lower, d) {
@@ -315,8 +315,8 @@ func (h *Handler) resolveClusterMaster(ctx context.Context, cluster *v1.Cluster)
 	return nil, commonerrors.NewBadRequest("no reachable control-plane node for SSH")
 }
 
-// opsExecSecretRef prefers the node secret, then the cluster control-plane secret.
-func opsExecSecretRef(node *v1.Node, cluster *v1.Cluster) *corev1.ObjectReference {
+// opsReadSecretRef prefers the node secret, then the cluster control-plane secret.
+func opsReadSecretRef(node *v1.Node, cluster *v1.Cluster) *corev1.ObjectReference {
 	if node != nil && node.Spec.SSHSecret != nil {
 		return node.Spec.SSHSecret
 	}
@@ -326,15 +326,15 @@ func opsExecSecretRef(node *v1.Node, cluster *v1.Cluster) *corev1.ObjectReferenc
 	return nil
 }
 
-// opsExecSessionClient is the SSH surface runOpsExecSSH needs (direct or jump-held).
-type opsExecSessionClient interface {
+// opsReadSessionClient is the SSH surface runOpsReadSSH needs (direct or jump-held).
+type opsReadSessionClient interface {
 	NewSession() (*ssh.Session, error)
 	Close() error
 }
 
-// runOpsExecSSH dials target, optionally through jump, and runs the allowlisted command.
-func runOpsExecSSH(ctx context.Context, cli client.Client, jump, target *v1.Node, cluster *v1.Cluster, command string) (*view.OpsExecResponse, error) {
-	client, err := opsExecDial(ctx, cli, jump, target, cluster)
+// runOpsReadSSH dials target, optionally through jump, and runs the allowlisted command.
+func runOpsReadSSH(ctx context.Context, cli client.Client, jump, target *v1.Node, cluster *v1.Cluster, command string) (*view.OpsReadResponse, error) {
+	client, err := opsReadDial(ctx, cli, jump, target, cluster)
 	if err != nil {
 		return nil, err
 	}
@@ -347,8 +347,8 @@ func runOpsExecSSH(ctx context.Context, cli client.Client, jump, target *v1.Node
 	defer session.Close()
 
 	var stdout, stderr bytes.Buffer
-	session.Stdout = &limitedWriter{buf: &stdout, limit: opsExecOutputLimit}
-	session.Stderr = &limitedWriter{buf: &stderr, limit: opsExecOutputLimit}
+	session.Stdout = &limitedWriter{buf: &stdout, limit: opsReadOutputLimit}
+	session.Stderr = &limitedWriter{buf: &stderr, limit: opsReadOutputLimit}
 
 	done := make(chan error, 1)
 	go func() { done <- session.Run(command) }()
@@ -360,10 +360,10 @@ func runOpsExecSSH(ctx context.Context, cli client.Client, jump, target *v1.Node
 		_ = client.Close()
 		return nil, ctx.Err()
 	case err := <-done:
-		resp := &view.OpsExecResponse{
+		resp := &view.OpsReadResponse{
 			Stdout:    stdout.String(),
 			Stderr:    stderr.String(),
-			Truncated: stdout.Len() >= opsExecOutputLimit || stderr.Len() >= opsExecOutputLimit,
+			Truncated: stdout.Len() >= opsReadOutputLimit || stderr.Len() >= opsReadOutputLimit,
 			Target:    target.Name,
 		}
 		if err == nil {
@@ -377,26 +377,26 @@ func runOpsExecSSH(ctx context.Context, cli client.Client, jump, target *v1.Node
 	}
 }
 
-// opsExecDial opens SSH to target. When jump is set and is not the same host, it tunnels through jump.
+// opsReadDial opens SSH to target. When jump is set and is not the same host, it tunnels through jump.
 // Dial and handshake observe ctx so a stuck TCP or SSH handshake cannot outlive the request timeout.
-func opsExecDial(ctx context.Context, cli client.Client, jump, target *v1.Node, cluster *v1.Cluster) (opsExecSessionClient, error) {
+func opsReadDial(ctx context.Context, cli client.Client, jump, target *v1.Node, cluster *v1.Cluster) (opsReadSessionClient, error) {
 	if target == nil {
 		return nil, fmt.Errorf("target node is required")
 	}
-	targetCfg, targetAddr, err := opsExecSSHConfig(ctx, cli, opsExecSecretRef(target, cluster), target.Spec.PrivateIP, target.Spec.Port)
+	targetCfg, targetAddr, err := opsReadSSHConfig(ctx, cli, opsReadSecretRef(target, cluster), target.Spec.PrivateIP, target.Spec.Port)
 	if err != nil {
 		return nil, err
 	}
 
-	if jump == nil || sameOpsExecHost(jump, target) {
-		return opsExecSSHDialContext(ctx, targetAddr, targetCfg)
+	if jump == nil || sameOpsReadHost(jump, target) {
+		return opsReadSSHDialContext(ctx, targetAddr, targetCfg)
 	}
 
-	jumpCfg, jumpAddr, err := opsExecSSHConfig(ctx, cli, opsExecSecretRef(jump, cluster), jump.Spec.PrivateIP, jump.Spec.Port)
+	jumpCfg, jumpAddr, err := opsReadSSHConfig(ctx, cli, opsReadSecretRef(jump, cluster), jump.Spec.PrivateIP, jump.Spec.Port)
 	if err != nil {
 		return nil, err
 	}
-	jumpClient, err := opsExecSSHDialContext(ctx, jumpAddr, jumpCfg)
+	jumpClient, err := opsReadSSHDialContext(ctx, jumpAddr, jumpCfg)
 	if err != nil {
 		return nil, fmt.Errorf("dial jump %s: %w", jumpAddr, err)
 	}
@@ -422,7 +422,7 @@ func opsExecDial(ctx context.Context, cli client.Client, jump, target *v1.Node, 
 		}
 		conn = r.conn
 	}
-	ncc, chans, reqs, err := opsExecNewClientConn(ctx, conn, targetAddr, targetCfg)
+	ncc, chans, reqs, err := opsReadNewClientConn(ctx, conn, targetAddr, targetCfg)
 	if err != nil {
 		_ = conn.Close()
 		_ = jumpClient.Close()
@@ -432,14 +432,14 @@ func opsExecDial(ctx context.Context, cli client.Client, jump, target *v1.Node, 
 	return &jumpHeldClient{Client: ssh.NewClient(ncc, chans, reqs), jump: jumpClient}, nil
 }
 
-// opsExecSSHDialContext dials TCP under ctx and completes the SSH handshake under the same deadline.
-func opsExecSSHDialContext(ctx context.Context, addr string, cfg *ssh.ClientConfig) (*ssh.Client, error) {
+// opsReadSSHDialContext dials TCP under ctx and completes the SSH handshake under the same deadline.
+func opsReadSSHDialContext(ctx context.Context, addr string, cfg *ssh.ClientConfig) (*ssh.Client, error) {
 	d := net.Dialer{Timeout: 10 * time.Second}
 	raw, err := d.DialContext(ctx, "tcp", addr)
 	if err != nil {
 		return nil, err
 	}
-	ncc, chans, reqs, err := opsExecNewClientConn(ctx, raw, addr, cfg)
+	ncc, chans, reqs, err := opsReadNewClientConn(ctx, raw, addr, cfg)
 	if err != nil {
 		_ = raw.Close()
 		return nil, err
@@ -447,8 +447,8 @@ func opsExecSSHDialContext(ctx context.Context, addr string, cfg *ssh.ClientConf
 	return ssh.NewClient(ncc, chans, reqs), nil
 }
 
-// opsExecNewClientConn runs ssh.NewClientConn and aborts when ctx is done.
-func opsExecNewClientConn(ctx context.Context, conn net.Conn, addr string, cfg *ssh.ClientConfig) (ssh.Conn, <-chan ssh.NewChannel, <-chan *ssh.Request, error) {
+// opsReadNewClientConn runs ssh.NewClientConn and aborts when ctx is done.
+func opsReadNewClientConn(ctx context.Context, conn net.Conn, addr string, cfg *ssh.ClientConfig) (ssh.Conn, <-chan ssh.NewChannel, <-chan *ssh.Request, error) {
 	type result struct {
 		ncc   ssh.Conn
 		chans <-chan ssh.NewChannel
@@ -480,7 +480,7 @@ func (c *jumpHeldClient) Close() error {
 	return err
 }
 
-func sameOpsExecHost(a, b *v1.Node) bool {
+func sameOpsReadHost(a, b *v1.Node) bool {
 	if a == nil || b == nil {
 		return false
 	}
@@ -490,7 +490,7 @@ func sameOpsExecHost(a, b *v1.Node) bool {
 	return a.Spec.PrivateIP != "" && a.Spec.PrivateIP == b.Spec.PrivateIP
 }
 
-func opsExecSSHConfig(ctx context.Context, cli client.Client, secretRef *corev1.ObjectReference, ip string, port *int32) (*ssh.ClientConfig, string, error) {
+func opsReadSSHConfig(ctx context.Context, cli client.Client, secretRef *corev1.ObjectReference, ip string, port *int32) (*ssh.ClientConfig, string, error) {
 	if secretRef == nil {
 		return nil, "", fmt.Errorf("ssh secret is missing")
 	}
@@ -503,8 +503,8 @@ func opsExecSSHConfig(ctx context.Context, cli client.Client, secretRef *corev1.
 	}, secret); err != nil {
 		return nil, "", err
 	}
-	username := opsExecSSHRoot
-	if data, ok := secret.Data[opsExecSSHUserKey]; ok && len(data) > 0 {
+	username := opsReadSSHRoot
+	if data, ok := secret.Data[opsReadSSHUserKey]; ok && len(data) > 0 {
 		username = string(data)
 	}
 	// Host keys are not provisioned on Node today; same as resource-manager SSH helpers.
@@ -514,13 +514,13 @@ func opsExecSSHConfig(ctx context.Context, cli client.Client, secretRef *corev1.
 		HostKeyCallback: ssh.InsecureIgnoreHostKey(),
 		Timeout:         10 * time.Second,
 	}
-	if key, ok := secret.Data[opsExecSSHKeyKey]; ok && len(key) > 0 {
+	if key, ok := secret.Data[opsReadSSHKeyKey]; ok && len(key) > 0 {
 		signer, err := ssh.ParsePrivateKey(key)
 		if err != nil {
 			return nil, "", err
 		}
 		cfg.Auth = []ssh.AuthMethod{ssh.PublicKeys(signer)}
-	} else if password, ok := secret.Data[opsExecSSHPassKey]; ok && len(password) > 0 {
+	} else if password, ok := secret.Data[opsReadSSHPassKey]; ok && len(password) > 0 {
 		cfg.Auth = []ssh.AuthMethod{ssh.Password(string(password))}
 	} else {
 		return nil, "", fmt.Errorf("ssh secret has neither a private key nor a password")

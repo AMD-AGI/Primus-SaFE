@@ -18,18 +18,18 @@ import (
 	commonerrors "github.com/AMD-AIG-AIMA/SAFE/common/pkg/errors"
 )
 
-// NodeOpsExec runs a read-only host command on a managed node over SSH for a trusted
+// NodeOpsRead runs a read-only host command on a managed node over SSH for a trusted
 // operations-agent client. External lifecycle nodes are refused. The session jumps through
 // the cluster control-plane node first.
-func (h *Handler) NodeOpsExec(c *gin.Context) {
-	handle(c, h.nodeOpsExec)
+func (h *Handler) NodeOpsRead(c *gin.Context) {
+	handle(c, h.nodeOpsRead)
 }
 
-func (h *Handler) nodeOpsExec(c *gin.Context) (interface{}, error) {
+func (h *Handler) nodeOpsRead(c *gin.Context) (interface{}, error) {
 	if !opsAgentCallerAllowed(c) {
 		return nil, commonerrors.NewForbidden("only a trusted operations agent client may run commands on nodes")
 	}
-	command, timeout, err := parseOpsExecRequest(c, opsExecOnNode)
+	command, timeout, err := parseOpsReadRequest(c, opsReadOnNode)
 	if err != nil {
 		return nil, err
 	}
@@ -65,14 +65,14 @@ func (h *Handler) nodeOpsExec(c *gin.Context) (interface{}, error) {
 	if node.Spec.PrivateIP == "" || node.Spec.Port == nil {
 		return nil, commonerrors.NewBadRequest("the node has no SSH address")
 	}
-	if opsExecSecretRef(node, cluster) == nil {
+	if opsReadSecretRef(node, cluster) == nil {
 		return nil, commonerrors.NewBadRequest("the node has no SSH secret")
 	}
 
 	runCtx, cancel := context.WithTimeout(ctx, time.Duration(timeout)*time.Second)
 	defer cancel()
-	result, err := opsExecRunner(runCtx, h.Client, master, node, cluster, command)
-	summary := opsExecCommandSummary(command)
+	result, err := opsReadRunner(runCtx, h.Client, master, node, cluster, command)
+	summary := opsReadCommandSummary(command)
 	if err != nil {
 		klog.ErrorS(err, "operations agent node exec failed",
 			"node", node.Name, "master", master.Name, "client", opsAgentCallerID(c), "command", summary)

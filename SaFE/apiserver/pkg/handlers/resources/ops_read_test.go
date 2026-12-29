@@ -39,7 +39,7 @@ func TestOpsAgentCallerAllowed(t *testing.T) {
 
 	c2, _ := gin.CreateTestContext(httptest.NewRecorder())
 	c2.Set(common.UserId, "svc-ops")
-	assert.False(t, opsAgentCallerAllowed(c2), "UserId must never unlock ops-exec")
+	assert.False(t, opsAgentCallerAllowed(c2), "UserId must never unlock ops-read")
 
 	c3, _ := gin.CreateTestContext(httptest.NewRecorder())
 	c3.Set(common.ActorClientId, "svc-ops")
@@ -52,45 +52,45 @@ func TestOpsAgentCallerAllowed(t *testing.T) {
 	assert.False(t, opsAgentCallerAllowed(c4), "subject-only act leaves VerifiedActorClient empty")
 }
 
-func TestOpsExecCommandSummary(t *testing.T) {
-	assert.Equal(t, "uptime", opsExecCommandSummary("uptime"))
-	assert.Equal(t, "kubectl (+5 args)", opsExecCommandSummary("kubectl --token=SECRET get nodes -o wide"))
-	assert.Equal(t, "uptime", opsExecCommandSummary("OPS_TOKEN=secret uptime"))
-	assert.Equal(t, "kubectl (+1 args)", opsExecCommandSummary("A=1 B=2 kubectl get"))
-	assert.Equal(t, "", opsExecCommandSummary("   "))
+func TestOpsReadCommandSummary(t *testing.T) {
+	assert.Equal(t, "uptime", opsReadCommandSummary("uptime"))
+	assert.Equal(t, "kubectl (+5 args)", opsReadCommandSummary("kubectl --token=SECRET get nodes -o wide"))
+	assert.Equal(t, "uptime", opsReadCommandSummary("OPS_TOKEN=secret uptime"))
+	assert.Equal(t, "kubectl (+1 args)", opsReadCommandSummary("A=1 B=2 kubectl get"))
+	assert.Equal(t, "", opsReadCommandSummary("   "))
 }
 
-func TestValidateOpsExecCommand(t *testing.T) {
-	assert.NoError(t, validateOpsExecCommand("uptime", opsExecOnNode))
-	assert.NoError(t, validateOpsExecCommand("journalctl -n 200 --no-pager", opsExecOnNode))
-	assert.NoError(t, validateOpsExecCommand("journalctl -u kubelet -n 100 --no-pager --since 1h ago", opsExecOnNode))
-	assert.NoError(t, validateOpsExecCommand("dmesg -T --level=err,warn", opsExecOnNode))
-	assert.NoError(t, validateOpsExecCommand("crictl logs abc123 --tail 100", opsExecOnNode))
-	assert.Error(t, validateOpsExecCommand("journalctl -f", opsExecOnNode))
-	assert.Error(t, validateOpsExecCommand("rm -rf /", opsExecOnNode))
-	assert.Error(t, validateOpsExecCommand("reboot", opsExecOnNode))
-	assert.Error(t, validateOpsExecCommand("uptime; id", opsExecOnNode))
+func TestValidateOpsReadCommand(t *testing.T) {
+	assert.NoError(t, validateOpsReadCommand("uptime", opsReadOnNode))
+	assert.NoError(t, validateOpsReadCommand("journalctl -n 200 --no-pager", opsReadOnNode))
+	assert.NoError(t, validateOpsReadCommand("journalctl -u kubelet -n 100 --no-pager --since 1h ago", opsReadOnNode))
+	assert.NoError(t, validateOpsReadCommand("dmesg -T --level=err,warn", opsReadOnNode))
+	assert.NoError(t, validateOpsReadCommand("crictl logs abc123 --tail 100", opsReadOnNode))
+	assert.Error(t, validateOpsReadCommand("journalctl -f", opsReadOnNode))
+	assert.Error(t, validateOpsReadCommand("rm -rf /", opsReadOnNode))
+	assert.Error(t, validateOpsReadCommand("reboot", opsReadOnNode))
+	assert.Error(t, validateOpsReadCommand("uptime; id", opsReadOnNode))
 
-	assert.NoError(t, validateOpsExecCommand("kubectl get nodes -o wide", opsExecOnMaster))
-	assert.NoError(t, validateOpsExecCommand("kubectl describe node worker-1", opsExecOnMaster))
-	assert.NoError(t, validateOpsExecCommand("kubectl get pods -n ws-1 -o wide", opsExecOnMaster))
-	assert.NoError(t, validateOpsExecCommand("kubectl logs -n ws-1 pod-1 --tail=200", opsExecOnMaster))
-	assert.NoError(t, validateOpsExecCommand("kubectl logs -n ws-1 pod-1 -c worker --since=1h", opsExecOnMaster))
-	assert.NoError(t, validateOpsExecCommand("kubectl -n autopilot logs deploy/autopilot-provisioner --tail=200", opsExecOnMaster))
-	assert.NoError(t, validateOpsExecCommand("kubectl -n autopilot logs -l app.kubernetes.io/name=autopilot-gateway --tail=100", opsExecOnMaster))
-	assert.NoError(t, validateOpsExecCommand("kubectl -n autopilot get pods -o wide", opsExecOnMaster))
-	assert.NoError(t, validateOpsExecCommand("autopilot status", opsExecOnMaster))
-	assert.Error(t, validateOpsExecCommand("autopilot apply something", opsExecOnMaster), "autopilot is exact-only")
-	assert.Error(t, validateOpsExecCommand("kubectl logs -n ws-1 pod-1 -f", opsExecOnMaster))
-	assert.Error(t, validateOpsExecCommand("kubectl -n autopilot delete pod x", opsExecOnMaster))
-	assert.Error(t, validateOpsExecCommand("kubectl delete pod x", opsExecOnMaster))
-	assert.Error(t, validateOpsExecCommand("kubectl get nodes; rm -rf /", opsExecOnMaster))
-	assert.Error(t, validateOpsExecCommand("uptime", opsExecOnMaster), "host commands stay on the node allowlist")
-	assert.Error(t, validateOpsExecCommand("", opsExecOnNode))
-	assert.Error(t, validateOpsExecCommand(strings.Repeat("a", 513), opsExecOnNode), "over the length cap")
+	assert.NoError(t, validateOpsReadCommand("kubectl get nodes -o wide", opsReadOnMaster))
+	assert.NoError(t, validateOpsReadCommand("kubectl describe node worker-1", opsReadOnMaster))
+	assert.NoError(t, validateOpsReadCommand("kubectl get pods -n ws-1 -o wide", opsReadOnMaster))
+	assert.NoError(t, validateOpsReadCommand("kubectl logs -n ws-1 pod-1 --tail=200", opsReadOnMaster))
+	assert.NoError(t, validateOpsReadCommand("kubectl logs -n ws-1 pod-1 -c worker --since=1h", opsReadOnMaster))
+	assert.NoError(t, validateOpsReadCommand("kubectl -n autopilot logs deploy/autopilot-provisioner --tail=200", opsReadOnMaster))
+	assert.NoError(t, validateOpsReadCommand("kubectl -n autopilot logs -l app.kubernetes.io/name=autopilot-gateway --tail=100", opsReadOnMaster))
+	assert.NoError(t, validateOpsReadCommand("kubectl -n autopilot get pods -o wide", opsReadOnMaster))
+	assert.NoError(t, validateOpsReadCommand("autopilot status", opsReadOnMaster))
+	assert.Error(t, validateOpsReadCommand("autopilot apply something", opsReadOnMaster), "autopilot is exact-only")
+	assert.Error(t, validateOpsReadCommand("kubectl logs -n ws-1 pod-1 -f", opsReadOnMaster))
+	assert.Error(t, validateOpsReadCommand("kubectl -n autopilot delete pod x", opsReadOnMaster))
+	assert.Error(t, validateOpsReadCommand("kubectl delete pod x", opsReadOnMaster))
+	assert.Error(t, validateOpsReadCommand("kubectl get nodes; rm -rf /", opsReadOnMaster))
+	assert.Error(t, validateOpsReadCommand("uptime", opsReadOnMaster), "host commands stay on the node allowlist")
+	assert.Error(t, validateOpsReadCommand("", opsReadOnNode))
+	assert.Error(t, validateOpsReadCommand(strings.Repeat("a", 513), opsReadOnNode), "over the length cap")
 }
 
-func TestNodeOpsExec_ForbiddenWithoutClient(t *testing.T) {
+func TestNodeOpsRead_ForbiddenWithoutClient(t *testing.T) {
 	viper.Reset()
 	port := int32(22)
 	node := &v1.Node{
@@ -100,16 +100,16 @@ func TestNodeOpsExec_ForbiddenWithoutClient(t *testing.T) {
 	h, user := newAdminHandlerWithObjects(node)
 	rsp := httptest.NewRecorder()
 	c, _ := gin.CreateTestContext(rsp)
-	body, _ := json.Marshal(view.OpsExecRequest{Command: "uptime"})
+	body, _ := json.Marshal(view.OpsReadRequest{Command: "uptime"})
 	c.Request = httptest.NewRequest(http.MethodPost, "/", bytes.NewReader(body))
 	c.Request.Header.Set("Content-Type", "application/json")
 	c.Set(common.UserId, user.Name)
 	c.Set(common.Name, "node-1")
-	h.NodeOpsExec(c)
+	h.NodeOpsRead(c)
 	assert.Equal(t, http.StatusForbidden, rsp.Code)
 }
 
-func TestNodeOpsExec_RejectsExternal(t *testing.T) {
+func TestNodeOpsRead_RejectsExternal(t *testing.T) {
 	viper.Reset()
 	viper.Set("ops_agent.client_ids", []string{"svc-ops"})
 	port := int32(22)
@@ -128,16 +128,16 @@ func TestNodeOpsExec_RejectsExternal(t *testing.T) {
 	h, _ := newAdminHandlerWithObjects(node)
 	rsp := httptest.NewRecorder()
 	c, _ := gin.CreateTestContext(rsp)
-	body, _ := json.Marshal(view.OpsExecRequest{Command: "uptime"})
+	body, _ := json.Marshal(view.OpsReadRequest{Command: "uptime"})
 	c.Request = httptest.NewRequest(http.MethodPost, "/", bytes.NewReader(body))
 	c.Request.Header.Set("Content-Type", "application/json")
 	c.Set(common.VerifiedActorClient, "svc-ops")
 	c.Set(common.Name, "ext-1")
-	h.NodeOpsExec(c)
+	h.NodeOpsRead(c)
 	assert.Equal(t, http.StatusForbidden, rsp.Code)
 }
 
-func TestNodeOpsExec_RejectsShellMetacharacters(t *testing.T) {
+func TestNodeOpsRead_RejectsShellMetacharacters(t *testing.T) {
 	viper.Reset()
 	viper.Set("ops_agent.client_ids", []string{"svc-ops"})
 	port := int32(22)
@@ -148,16 +148,16 @@ func TestNodeOpsExec_RejectsShellMetacharacters(t *testing.T) {
 	h, _ := newAdminHandlerWithObjects(node)
 	rsp := httptest.NewRecorder()
 	c, _ := gin.CreateTestContext(rsp)
-	body, _ := json.Marshal(view.OpsExecRequest{Command: "uptime; id"})
+	body, _ := json.Marshal(view.OpsReadRequest{Command: "uptime; id"})
 	c.Request = httptest.NewRequest(http.MethodPost, "/", bytes.NewReader(body))
 	c.Request.Header.Set("Content-Type", "application/json")
 	c.Set(common.VerifiedActorClient, "svc-ops")
 	c.Set(common.Name, "node-1")
-	h.NodeOpsExec(c)
+	h.NodeOpsRead(c)
 	assert.Equal(t, http.StatusBadRequest, rsp.Code)
 }
 
-func TestNodeOpsExec_RunsAllowlistedCommandViaMaster(t *testing.T) {
+func TestNodeOpsRead_RunsAllowlistedCommandViaMaster(t *testing.T) {
 	viper.Reset()
 	viper.Set("ops_agent.client_ids", []string{"svc-ops"})
 	port := int32(22)
@@ -186,32 +186,32 @@ func TestNodeOpsExec_RunsAllowlistedCommandViaMaster(t *testing.T) {
 		},
 	}
 	h, _ := newAdminHandlerWithObjects(master, worker, cluster)
-	orig := opsExecRunner
-	t.Cleanup(func() { opsExecRunner = orig })
-	opsExecRunner = func(_ context.Context, _ client.Client, jump, target *v1.Node, _ *v1.Cluster, command string) (*view.OpsExecResponse, error) {
+	orig := opsReadRunner
+	t.Cleanup(func() { opsReadRunner = orig })
+	opsReadRunner = func(_ context.Context, _ client.Client, jump, target *v1.Node, _ *v1.Cluster, command string) (*view.OpsReadResponse, error) {
 		require.Equal(t, "master-1", jump.Name)
 		require.Equal(t, "node-1", target.Name)
 		require.Equal(t, "uptime", command)
-		return &view.OpsExecResponse{ExitCode: 0, Stdout: "up 1 day\n", Target: target.Name}, nil
+		return &view.OpsReadResponse{ExitCode: 0, Stdout: "up 1 day\n", Target: target.Name}, nil
 	}
 
 	rsp := httptest.NewRecorder()
 	c, _ := gin.CreateTestContext(rsp)
-	body, _ := json.Marshal(view.OpsExecRequest{Command: "uptime"})
+	body, _ := json.Marshal(view.OpsReadRequest{Command: "uptime"})
 	c.Request = httptest.NewRequest(http.MethodPost, "/", bytes.NewReader(body))
 	c.Request.Header.Set("Content-Type", "application/json")
 	c.Set(common.VerifiedActorClient, "svc-ops")
 	c.Set(common.Name, "node-1")
-	h.NodeOpsExec(c)
+	h.NodeOpsRead(c)
 	require.Equal(t, http.StatusOK, rsp.Code)
-	var got view.OpsExecResponse
+	var got view.OpsReadResponse
 	require.NoError(t, json.Unmarshal(rsp.Body.Bytes(), &got))
 	assert.Equal(t, 0, got.ExitCode)
 	assert.Equal(t, "up 1 day\n", got.Stdout)
 	assert.Equal(t, "node-1", got.Target)
 }
 
-func TestClusterOpsExec_RunsOnMaster(t *testing.T) {
+func TestClusterOpsRead_RunsOnMaster(t *testing.T) {
 	viper.Reset()
 	viper.Set("ops_agent.client_ids", []string{"svc-ops"})
 	port := int32(22)
@@ -230,25 +230,25 @@ func TestClusterOpsExec_RunsOnMaster(t *testing.T) {
 		},
 	}
 	h, _ := newAdminHandlerWithObjects(master, cluster)
-	orig := opsExecRunner
-	t.Cleanup(func() { opsExecRunner = orig })
-	opsExecRunner = func(_ context.Context, _ client.Client, jump, target *v1.Node, _ *v1.Cluster, command string) (*view.OpsExecResponse, error) {
+	orig := opsReadRunner
+	t.Cleanup(func() { opsReadRunner = orig })
+	opsReadRunner = func(_ context.Context, _ client.Client, jump, target *v1.Node, _ *v1.Cluster, command string) (*view.OpsReadResponse, error) {
 		require.Nil(t, jump)
 		require.Equal(t, "master-1", target.Name)
 		require.Equal(t, "kubectl get nodes -o wide", command)
-		return &view.OpsExecResponse{ExitCode: 0, Stdout: "NAME Ready\n", Target: target.Name}, nil
+		return &view.OpsReadResponse{ExitCode: 0, Stdout: "NAME Ready\n", Target: target.Name}, nil
 	}
 
 	rsp := httptest.NewRecorder()
 	c, _ := gin.CreateTestContext(rsp)
-	body, _ := json.Marshal(view.OpsExecRequest{Command: "kubectl get nodes -o wide"})
+	body, _ := json.Marshal(view.OpsReadRequest{Command: "kubectl get nodes -o wide"})
 	c.Request = httptest.NewRequest(http.MethodPost, "/", bytes.NewReader(body))
 	c.Request.Header.Set("Content-Type", "application/json")
 	c.Set(common.VerifiedActorClient, "svc-ops")
 	c.Set(common.Name, "ccs300")
-	h.ClusterOpsExec(c)
+	h.ClusterOpsRead(c)
 	require.Equal(t, http.StatusOK, rsp.Code)
-	var got view.OpsExecResponse
+	var got view.OpsReadResponse
 	require.NoError(t, json.Unmarshal(rsp.Body.Bytes(), &got))
 	assert.Equal(t, "NAME Ready\n", got.Stdout)
 	assert.Equal(t, "master-1", got.Target)

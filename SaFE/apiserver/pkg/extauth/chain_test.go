@@ -272,12 +272,12 @@ func TestScopeAllows(t *testing.T) {
 		{"read: a workload that is called exec", []string{ScopeRead}, http.MethodGet, "/api/v1/workloads/exec", nil, true},
 		{"read: keep-alive", []string{ScopeRead}, http.MethodGet, "/api/v1/workloads", http.Header{"Connection": {"keep-alive"}}, true},
 		{"read: upgrade-insecure-requests is not an upgrade", []string{ScopeRead}, http.MethodGet, "/api/v1/workloads", http.Header{"Upgrade-Insecure-Requests": {"1"}}, true},
-		{"read: cluster ops-exec", []string{ScopeRead}, http.MethodPost, "/api/v1/clusters/c1/ops-exec", nil, true},
-		{"read: node ops-exec", []string{ScopeRead}, http.MethodPost, "/api/v1/nodes/n1/ops-exec", nil, true},
-		{"read: ops-exec path tricks", []string{ScopeRead}, http.MethodPost, "/api/v1/clusters/c1/../c1/ops-exec", nil, true},
-		{"read: ops-exec suffix on a proxy path", []string{ScopeRead}, http.MethodPost, "/api/v1/llm-proxy/v1/ops-exec", nil, false},
-		{"read: ops-exec under an unrelated resource", []string{ScopeRead}, http.MethodPost, "/api/v1/workloads/w1/ops-exec", nil, false},
-		{"llm: ops-exec", []string{ScopeLLM}, http.MethodPost, "/api/v1/clusters/c1/ops-exec", nil, false},
+		{"read: cluster ops-read", []string{ScopeRead}, http.MethodPost, "/api/v1/clusters/c1/ops-read", nil, true},
+		{"read: node ops-read", []string{ScopeRead}, http.MethodPost, "/api/v1/nodes/n1/ops-read", nil, true},
+		{"read: ops-read path tricks", []string{ScopeRead}, http.MethodPost, "/api/v1/clusters/c1/../c1/ops-read", nil, true},
+		{"read: ops-read suffix on a proxy path", []string{ScopeRead}, http.MethodPost, "/api/v1/llm-proxy/v1/ops-read", nil, false},
+		{"read: ops-read under an unrelated resource", []string{ScopeRead}, http.MethodPost, "/api/v1/workloads/w1/ops-read", nil, false},
+		{"llm: ops-read", []string{ScopeLLM}, http.MethodPost, "/api/v1/clusters/c1/ops-read", nil, false},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			r := httptest.NewRequest(tt.method, tt.path, nil)

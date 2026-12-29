@@ -5,17 +5,17 @@
 
 package view
 
-// OpsExecRequest is a read-only command the operations agent asks SaFE to run.
+// OpsReadRequest is a read-only command the operations agent asks SaFE to run.
 // SaFE filters against the server allowlist and executes; the agent chooses among allowed commands.
-type OpsExecRequest struct {
+type OpsReadRequest struct {
 	// Command must pass the server allowlist for the target (cluster master or node).
 	Command string `json:"command" binding:"required"`
 	// TimeoutSeconds caps how long the command may run; 1–60, default 30.
 	TimeoutSeconds int `json:"timeoutSeconds,omitempty"`
 }
 
-// OpsExecResponse is the outcome of that command. Credentials never appear here.
-type OpsExecResponse struct {
+// OpsReadResponse is the outcome of that command. Credentials never appear here.
+type OpsReadResponse struct {
 	ExitCode  int    `json:"exitCode"`
 	Stdout    string `json:"stdout"`
 	Stderr    string `json:"stderr"`
@@ -24,8 +24,8 @@ type OpsExecResponse struct {
 	Target string `json:"target,omitempty"`
 }
 
-// NodeOpsExecRequest is kept as an alias for older callers and MCP body mapping.
-type NodeOpsExecRequest = OpsExecRequest
+// NodeOpsReadRequest is kept as an alias for older callers and MCP body mapping.
+type NodeOpsReadRequest = OpsReadRequest
 
-// NodeOpsExecResponse is kept as an alias for older callers and MCP body mapping.
-type NodeOpsExecResponse = OpsExecResponse
+// NodeOpsReadResponse is kept as an alias for older callers and MCP body mapping.
+type NodeOpsReadResponse = OpsReadResponse
