@@ -31,7 +31,7 @@ func TestOpsAgentCallerAllowed(t *testing.T) {
 	viper.Reset()
 	gin.SetMode(gin.TestMode)
 	c, _ := gin.CreateTestContext(httptest.NewRecorder())
-	c.Set(common.ActorClientId, "svc-ops")
+	c.Set(common.VerifiedActorClient, "svc-ops")
 	assert.False(t, opsAgentCallerAllowed(c), "empty allowlist refuses everyone")
 
 	viper.Set("ops_agent.client_ids", []string{"svc-ops"})
@@ -39,16 +39,23 @@ func TestOpsAgentCallerAllowed(t *testing.T) {
 
 	c2, _ := gin.CreateTestContext(httptest.NewRecorder())
 	c2.Set(common.UserId, "svc-ops")
-	assert.True(t, opsAgentCallerAllowed(c2), "a non-delegated service subject may match")
+	assert.False(t, opsAgentCallerAllowed(c2), "UserId must never unlock ops-exec")
 
 	c3, _ := gin.CreateTestContext(httptest.NewRecorder())
-	c3.Set(common.ActorClientId, "other")
-	assert.False(t, opsAgentCallerAllowed(c3))
+	c3.Set(common.ActorClientId, "svc-ops")
+	assert.False(t, opsAgentCallerAllowed(c3), "Actor alone (audit subject) is not a verified client")
 
 	c4, _ := gin.CreateTestContext(httptest.NewRecorder())
 	c4.Set(common.UserType, "delegated")
+	c4.Set(common.ActorClientId, "svc-ops")
 	c4.Set(common.UserId, "svc-ops")
-	assert.False(t, opsAgentCallerAllowed(c4), "delegated must not fall back to the represented user")
+	assert.False(t, opsAgentCallerAllowed(c4), "subject-only act leaves VerifiedActorClient empty")
+}
+
+func TestOpsExecCommandSummary(t *testing.T) {
+	assert.Equal(t, "uptime", opsExecCommandSummary("uptime"))
+	assert.Equal(t, "kubectl (+5 args)", opsExecCommandSummary("kubectl --token=SECRET get nodes -o wide"))
+	assert.Equal(t, "", opsExecCommandSummary("   "))
 }
 
 func TestValidateOpsExecCommand(t *testing.T) {
@@ -102,7 +109,7 @@ func TestNodeOpsExec_RejectsExternal(t *testing.T) {
 	body, _ := json.Marshal(view.OpsExecRequest{Command: "uptime"})
 	c.Request = httptest.NewRequest(http.MethodPost, "/", bytes.NewReader(body))
 	c.Request.Header.Set("Content-Type", "application/json")
-	c.Set(common.ActorClientId, "svc-ops")
+	c.Set(common.VerifiedActorClient, "svc-ops")
 	c.Set(common.Name, "ext-1")
 	h.NodeOpsExec(c)
 	assert.Equal(t, http.StatusForbidden, rsp.Code)
@@ -122,7 +129,7 @@ func TestNodeOpsExec_RejectsShellMetacharacters(t *testing.T) {
 	body, _ := json.Marshal(view.OpsExecRequest{Command: "uptime; id"})
 	c.Request = httptest.NewRequest(http.MethodPost, "/", bytes.NewReader(body))
 	c.Request.Header.Set("Content-Type", "application/json")
-	c.Set(common.ActorClientId, "svc-ops")
+	c.Set(common.VerifiedActorClient, "svc-ops")
 	c.Set(common.Name, "node-1")
 	h.NodeOpsExec(c)
 	assert.Equal(t, http.StatusBadRequest, rsp.Code)
@@ -171,7 +178,7 @@ func TestNodeOpsExec_RunsAllowlistedCommandViaMaster(t *testing.T) {
 	body, _ := json.Marshal(view.OpsExecRequest{Command: "uptime"})
 	c.Request = httptest.NewRequest(http.MethodPost, "/", bytes.NewReader(body))
 	c.Request.Header.Set("Content-Type", "application/json")
-	c.Set(common.ActorClientId, "svc-ops")
+	c.Set(common.VerifiedActorClient, "svc-ops")
 	c.Set(common.Name, "node-1")
 	h.NodeOpsExec(c)
 	require.Equal(t, http.StatusOK, rsp.Code)
@@ -215,7 +222,7 @@ func TestClusterOpsExec_RunsOnMaster(t *testing.T) {
 	body, _ := json.Marshal(view.OpsExecRequest{Command: "kubectl get nodes -o wide"})
 	c.Request = httptest.NewRequest(http.MethodPost, "/", bytes.NewReader(body))
 	c.Request.Header.Set("Content-Type", "application/json")
-	c.Set(common.ActorClientId, "svc-ops")
+	c.Set(common.VerifiedActorClient, "svc-ops")
 	c.Set(common.Name, "ccs300")
 	h.ClusterOpsExec(c)
 	require.Equal(t, http.StatusOK, rsp.Code)

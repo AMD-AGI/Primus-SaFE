@@ -72,13 +72,14 @@ func (h *Handler) nodeOpsExec(c *gin.Context) (interface{}, error) {
 	runCtx, cancel := context.WithTimeout(ctx, time.Duration(timeout)*time.Second)
 	defer cancel()
 	result, err := opsExecRunner(runCtx, h.Client, master, node, cluster, command)
+	summary := opsExecCommandSummary(command)
 	if err != nil {
 		klog.ErrorS(err, "operations agent node exec failed",
-			"node", node.Name, "master", master.Name, "client", opsAgentCallerID(c), "command", command)
+			"node", node.Name, "master", master.Name, "client", opsAgentCallerID(c), "command", summary)
 		return nil, commonerrors.NewInternalError(fmt.Sprintf("ssh exec failed: %v", err))
 	}
 	klog.InfoS("operations agent node exec",
-		"node", node.Name, "master", master.Name, "client", opsAgentCallerID(c), "command", command,
+		"node", node.Name, "master", master.Name, "client", opsAgentCallerID(c), "command", summary,
 		"exitCode", result.ExitCode, "truncated", result.Truncated)
 	return result, nil
 }

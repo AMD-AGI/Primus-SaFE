@@ -46,37 +46,40 @@ const opsExecShellMeta = ";|&`$()<>\n\r\\"
 var opsExecRunner = runOpsExecSSH
 
 // opsAgentCallerAllowed reports whether the request is from a configured operations-agent client.
-// For a delegated credential only Identity.ActorClient (stored as ActorClientId) counts; the
-// represented user id is never matched. A non-delegated credential may match UserId when the
-// service is calling as itself.
+// Only VerifiedActorClient (Identity.ActorClient) counts: never ActorClientId (may be a subject)
+// and never UserId (an ordinary user's id_claim must not unlock root SSH).
 func opsAgentCallerAllowed(c *gin.Context) bool {
 	allowed := commonconfig.GetOpsAgentClientIds()
 	if len(allowed) == 0 {
 		return false
 	}
-	set := make(map[string]struct{}, len(allowed))
-	for _, id := range allowed {
-		set[id] = struct{}{}
-	}
-	if id := strings.TrimSpace(c.GetString(common.ActorClientId)); id != "" {
-		_, ok := set[id]
-		return ok
-	}
-	if c.GetString(common.UserType) == "delegated" {
+	id := strings.TrimSpace(c.GetString(common.VerifiedActorClient))
+	if id == "" {
 		return false
 	}
-	if id := strings.TrimSpace(c.GetString(common.UserId)); id != "" {
-		_, ok := set[id]
-		return ok
+	for _, allowedID := range allowed {
+		if id == allowedID {
+			return true
+		}
 	}
 	return false
 }
 
 func opsAgentCallerID(c *gin.Context) string {
-	if id := strings.TrimSpace(c.GetString(common.ActorClientId)); id != "" {
-		return id
+	return strings.TrimSpace(c.GetString(common.VerifiedActorClient))
+}
+
+// opsExecCommandSummary is safe for logs and audit: the binary name and arg count only.
+// Full argv can carry --token / passwords and must not be stored.
+func opsExecCommandSummary(command string) string {
+	fields := strings.Fields(command)
+	if len(fields) == 0 {
+		return ""
 	}
-	return strings.TrimSpace(c.GetString(common.UserId))
+	if len(fields) == 1 {
+		return fields[0]
+	}
+	return fmt.Sprintf("%s (+%d args)", fields[0], len(fields)-1)
 }
 
 // parseOpsExecRequest binds the body and applies platform limits (length, shell meta, timeout).
@@ -192,7 +195,10 @@ func runOpsExecSSH(ctx context.Context, cli client.Client, jump, target *v1.Node
 	go func() { done <- session.Run(command) }()
 	select {
 	case <-ctx.Done():
+		// Closing the channel alone does not always stop a non-TTY remote process.
+		_ = session.Signal(ssh.SIGKILL)
 		_ = session.Close()
+		_ = client.Close()
 		return nil, ctx.Err()
 	case err := <-done:
 		resp := &view.OpsExecResponse{

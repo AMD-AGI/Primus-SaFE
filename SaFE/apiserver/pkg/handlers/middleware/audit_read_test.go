@@ -33,7 +33,7 @@ func TestAReadRouteRecordsWhatEachRequestAskedWithoutTheAnswer(t *testing.T) {
 
 	e := gin.New()
 	asDebugAgent := func(c *gin.Context) { c.Set(common.UserId, "debug-agent") }
-	read := auditReadHandler("dataplane")
+	read := auditReadHandler("dataplane", nil)
 	var handled []int
 	e.GET("/dataplane/*path", asDebugAgent, read, func(c *gin.Context) { c.String(http.StatusOK, `{"items":["a log line"]}`) })
 	e.POST("/dataplane/*path", asDebugAgent, read, func(c *gin.Context) {

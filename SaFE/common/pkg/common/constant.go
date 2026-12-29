@@ -152,9 +152,13 @@ const (
 	UserId                = "userId"
 	UserType              = "userType"
 	ApiKeyId              = "apiKeyId"
-	ActorClientId         = "actorClientId" // the party acting for the user (delegated token "act" claim)
-	TokenJti              = "tokenJti"      // id of the delegated token
-	ScopedApiKey          = "scopedApiKey"  // set when the credential is an API key limited to scopes
+	ActorClientId = "actorClientId" // the party acting for the user (delegated token "act"; audit / IsDelegatedRequest)
+	// VerifiedActorClient is Identity.ActorClient only: a verified client id from act.client_id (or
+	// act.sub when the credential's own client_id names the same party). Empty when act carries only a
+	// subject. Ops-exec allowlists match this key, never ActorClientId or UserId.
+	VerifiedActorClient = "verifiedActorClient"
+	TokenJti            = "tokenJti"     // id of the delegated token
+	ScopedApiKey        = "scopedApiKey" // set when the credential is an API key limited to scopes
 	UserSelf              = "self"
 	UserSystem            = "primus-safe-system"
 	UserWorkspaces        = "workspaces"

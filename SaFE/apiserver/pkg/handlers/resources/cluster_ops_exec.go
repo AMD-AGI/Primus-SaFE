@@ -47,13 +47,14 @@ func (h *Handler) clusterOpsExec(c *gin.Context) (interface{}, error) {
 	defer cancel()
 	// Jump is nil: dial the master directly.
 	result, err := opsExecRunner(runCtx, h.Client, nil, master, cluster, command)
+	summary := opsExecCommandSummary(command)
 	if err != nil {
 		klog.ErrorS(err, "operations agent cluster exec failed",
-			"cluster", cluster.Name, "master", master.Name, "client", opsAgentCallerID(c), "command", command)
+			"cluster", cluster.Name, "master", master.Name, "client", opsAgentCallerID(c), "command", summary)
 		return nil, commonerrors.NewInternalError(fmt.Sprintf("ssh exec failed: %v", err))
 	}
 	klog.InfoS("operations agent cluster exec",
-		"cluster", cluster.Name, "master", master.Name, "client", opsAgentCallerID(c), "command", command,
+		"cluster", cluster.Name, "master", master.Name, "client", opsAgentCallerID(c), "command", summary,
 		"exitCode", result.ExitCode, "truncated", result.Truncated)
 	return result, nil
 }
