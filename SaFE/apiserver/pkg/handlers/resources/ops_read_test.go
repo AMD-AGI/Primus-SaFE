@@ -53,6 +53,38 @@ func TestOpsAgentCallerAllowed(t *testing.T) {
 	assert.False(t, opsAgentCallerAllowed(c4), "subject-only act leaves VerifiedActorClient empty")
 }
 
+func TestOpsAgentCallerAllowed_Via(t *testing.T) {
+	for name, tt := range map[string]struct {
+		via            []string
+		current, prior string
+		want           bool
+	}{
+		"the agent through a listed client":       {[]string{"svc-claw"}, "svc-claw", "svc-ops", true},
+		"the agent itself":                        {[]string{"svc-claw"}, "svc-ops", "", true},
+		"a listed client for itself":              {[]string{"svc-claw"}, "svc-claw", "", false},
+		"a listed client for another client":      {[]string{"svc-claw"}, "svc-claw", "svc-other", false},
+		"the agent through a client not listed":   {[]string{"svc-claw"}, "svc-other", "svc-ops", false},
+		"no client is listed":                     {nil, "svc-claw", "svc-ops", false},
+		"the client is not verified":              {[]string{"svc-claw"}, "", "svc-ops", false},
+		"a listed client is not itself the agent": {[]string{"svc-claw"}, "svc-claw", "svc-claw", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			viper.Reset()
+			viper.Set("ops_agent.client_ids", []string{"svc-ops"})
+			viper.Set("ops_agent.via_client_ids", tt.via)
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			c.Set(common.VerifiedActorClient, tt.current)
+			c.Set(common.PriorActor, tt.prior)
+			assert.Equal(t, tt.want, opsAgentCallerAllowed(c))
+		})
+	}
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Set(common.VerifiedActorClient, "svc-claw")
+	assert.Equal(t, "svc-claw", opsAgentCallerID(c))
+	c.Set(common.PriorActor, "svc-ops")
+	assert.Equal(t, "svc-ops via svc-claw", opsAgentCallerID(c))
+}
+
 func TestOpsReadCommandSummary(t *testing.T) {
 	assert.Equal(t, "uptime", opsReadCommandSummary("uptime"))
 	assert.Equal(t, "kubectl (+5 args)", opsReadCommandSummary("kubectl --token=SECRET get nodes -o wide"))

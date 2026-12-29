@@ -48,6 +48,11 @@ type Identity struct {
 	// empty, and Actor is only a subject in the issuer's namespace, which can be a user. auth.key_actors is
 	// matched against this field and never against Actor, which is for the audit log.
 	ActorClient string
+	// PriorActor is the party that acted for ID right before Actor, when Actor holds the credential by an
+	// exchange: act.act.client_id, else act.act.sub. It says how the current actor came to act and is no
+	// authority of its own (RFC 8693 section 4.1), so it may narrow what a trusted ActorClient is allowed and
+	// never allows anything alone. Empty when there is none.
+	PriorActor string
 	// Scopes are the scopes of a delegated credential or of a scoped API key.
 	Scopes []string
 	// ScopedKey is set when the credential is an API key limited to Scopes. A scoped key is subject to the
@@ -75,6 +80,15 @@ func actorClient(actClientID, actSub, credentialClientID string) string {
 		return actSub
 	}
 	return ""
+}
+
+// actorName is the party that an "act" member names: its client_id, else its sub, else nobody.
+func actorName(act map[string]any) string {
+	if clientID, _ := act["client_id"].(string); clientID != "" {
+		return clientID
+	}
+	sub, _ := act["sub"].(string)
+	return sub
 }
 
 // Delegated reports whether the identity acts through a delegated credential.

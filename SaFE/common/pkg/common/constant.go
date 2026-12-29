@@ -157,6 +157,9 @@ const (
 	// act.sub when the credential's own client_id names the same party). Empty when act carries only a
 	// subject. Ops-read allowlists match this key, never ActorClientId or UserId.
 	VerifiedActorClient = "verifiedActorClient"
+	// PriorActor is Identity.PriorActor: the party VerifiedActorClient got the token from. Only a check that
+	// already trusts VerifiedActorClient may read it.
+	PriorActor = "priorActor"
 	TokenJti            = "tokenJti"     // id of the delegated token
 	ScopedApiKey        = "scopedApiKey" // set when the credential is an API key limited to scopes
 	UserSelf              = "self"

@@ -487,6 +487,23 @@ write_debug_agent_values() {
   AUTH_VALUES_FILE="$out"
 }
 
+# write_ops_agent_values adds ops_agent (OPS_AGENT_CLIENTS, see resolve_ops_agent_clients) to the extra values file
+# AUTH_VALUES_FILE, writing it to $1 if no earlier step wrote one; nothing when it is unset, which leaves the
+# chart's empty lists.
+write_ops_agent_values() {
+  local out="$1" base='{}'
+  if [[ -z "$OPS_AGENT_CLIENTS" ]]; then
+    return 0
+  fi
+  if [[ -n "$AUTH_VALUES_FILE" ]]; then
+    base=$(cat "$AUTH_VALUES_FILE")
+    out="$AUTH_VALUES_FILE"
+  fi
+  jq -n --argjson b "$base" --argjson o "$OPS_AGENT_CLIENTS" '$b * {ops_agent: $o}' > "$out.tmp"
+  mv "$out.tmp" "$out"
+  AUTH_VALUES_FILE="$out"
+}
+
 # write_sso_values adds sso.bridge_allowlist from .env (checked above) to the extra values file
 # AUTH_VALUES_FILE, writing it to $1 if write_auth_values wrote none; nothing when .env does not set it.
 write_sso_values() {
@@ -670,6 +687,7 @@ echo "✅ SSO bridge allowlist: $([[ -n "${sso_bridge_allowlist+x}" ]] && echo s
 echo "✅ Console return prefixes: $([[ -n "${console_return_prefixes+x}" ]] && echo set || echo unset)"
 echo "✅ Apiserver trusted proxies: $([[ -n "${apiserver_trusted_proxies+x}" ]] && echo set || echo unset)"
 echo "✅ Data plane Debug Agent users: $([[ -n "${dataplane_debug_agent_users+x}" ]] && echo set || echo unset)"
+echo "✅ Operations agent clients: $([[ -n "${ops_agent_client_ids+x}" ]] && echo set || echo unset)"
 echo "✅ Support Tracing: \"${tracing_enable:-false}\" (mode: ${tracing_mode:-error_only})"
 echo "✅ Support LLM Gateway: \"${llm_gateway_enable:-false}\""
 echo "✅ Grafana: enable=\"${grafana_enable:-true}\" (set grafana_enable=false in .env to disable)"
@@ -823,6 +841,28 @@ if [[ -n "${dataplane_debug_agent_users+x}" ]]; then
     exit 1
   fi
 fi
+
+# The clients that may run the read-only commands of the operations agent; see ops_agent in the chart's values.yaml.
+#   ops_agent_client_ids      JSON array of client ids, e.g. ops_agent_client_ids='["svc-ops"]' -> ops_agent.client_ids
+#   ops_agent_via_client_ids  JSON array of client ids -> ops_agent.via_client_ids
+# A client id holds no whitespace. For a key left out, the running release keeps its list
+# (resolve_ops_agent_clients), and a fresh install lists none; '[]' lists none.
+for key in ops_agent_client_ids ops_agent_via_client_ids; do
+  if [[ -z "${!key+x}" ]]; then
+    continue
+  fi
+  if [[ -z "${!key//[[:space:]]/}" ]]; then
+    printf -v "$key" '%s' '[]'
+  fi
+  if ! command -v jq &> /dev/null; then
+    echo "Error: jq is required when .env sets $key" >&2
+    exit 1
+  fi
+  if ! jq -e 'type == "array" and all(.[]; type == "string" and length > 0 and (test("\\s") | not))' <<<"${!key}" &> /dev/null; then
+    echo "Error: $key in .env is not a JSON array of client ids such as \"svc-ops\"" >&2
+    exit 1
+  fi
+done
 
 # The NICs of the workload templates per cluster (clusters.<id>.net in the chart's values.yaml). Every listed
 # cluster gets its own templates; default_cluster names the one whose templates serve a cluster that is not listed.
@@ -1130,6 +1170,50 @@ resolve_debug_agent_users() {
   fi
 }
 
+# resolve_ops_agent_clients sets OPS_AGENT_CLIENTS to the ops_agent values (JSON) the upgrade renders, or "" for the
+# chart's empty lists. ops_agent_client_ids and ops_agent_via_client_ids in .env win, each for its own list. For one
+# that .env leaves out the running release keeps its list. Without jq a release that has a list cannot carry it
+# over, so the upgrade stops and asks for jq.
+resolve_ops_agent_clients() {
+  local releases live='{}'
+  OPS_AGENT_CLIENTS=""
+  if [[ -z "${ops_agent_client_ids+x}" || -z "${ops_agent_via_client_ids+x}" ]]; then
+    if ! releases=$(helm -n "$NAMESPACE" list); then
+      echo "Error: cannot list the helm releases in $NAMESPACE, so ops_agent of the running release is unknown" >&2
+      return 1
+    fi
+    if grep -q "^$chart_name[[:space:]]" <<<"$releases"; then
+      if ! command -v jq &> /dev/null; then
+        if ! live=$(helm -n "$NAMESPACE" get values "$chart_name" -o yaml); then
+          echo "Error: cannot read the values of release $chart_name, so its ops_agent is unknown" >&2
+          return 1
+        fi
+        if awk '/^ops_agent:/ {o = 1; next} /^[^ #]/ {o = 0}
+            o && /^  (via_)?client_ids:/ && !/: *(null|\[\]|"") *$/ {found = 1} END {exit !found}' <<<"$live"; then
+          echo "Error: release $chart_name runs with ops_agent clients, which .env does not set, and without jq they" >&2
+          echo "       cannot be carried over. Nothing has been changed. Install jq and run the upgrade again." >&2
+          return 1
+        fi
+        return 0
+      fi
+      if ! live=$(helm -n "$NAMESPACE" get values "$chart_name" -o json); then
+        echo "Error: cannot read the values of release $chart_name, so its ops_agent is unknown" >&2
+        return 1
+      fi
+    fi
+  fi
+  if ! command -v jq &> /dev/null; then
+    return 0 # nothing installed yet, and .env sets neither list
+  fi
+  if ! OPS_AGENT_CLIENTS=$(jq -c --argjson ids "${ops_agent_client_ids:-null}" --argjson via "${ops_agent_via_client_ids:-null}" '
+      def clients: if type == "string" then [split(",")[] | gsub("^\\s+|\\s+$"; "") | select(length > 0)] else . // [] end;
+      {client_ids: ($ids // (.ops_agent.client_ids | clients)), via_client_ids: ($via // (.ops_agent.via_client_ids | clients))}
+      | select(any(.[]; length > 0))' <<<"$live"); then
+    echo "Error: cannot read ops_agent from the values of release $chart_name" >&2
+    return 1
+  fi
+}
+
 # Before anything is changed: an upgrade that keeps auth_mode=external must not drop that release's auth settings.
 check_live_auth
 # ... and must not silently turn the per-user directories of external Pods off.
@@ -1149,6 +1233,8 @@ if [[ -z "${apiserver_trusted_proxies+x}" && -z "$TRUSTED_PROXIES" ]]; then
 fi
 # ... and must not silently drop the users that read the data planes as the Debug Agent.
 resolve_debug_agent_users || exit 1
+# ... and must not silently drop the clients of the operations agent.
+resolve_ops_agent_clients || exit 1
 
 echo
 
@@ -1342,6 +1428,7 @@ write_sso_values "primus-safe/.sso-values.json"
 write_console_values "primus-safe/.console-values.json"
 write_trusted_proxy_values "primus-safe/.trusted-proxy-values.json"
 write_debug_agent_values "primus-safe/.debug-agent-values.json"
+write_ops_agent_values "primus-safe/.ops-agent-values.json"
 write_cluster_net_values "primus-safe/.cluster-nets-values.json"
 write_post_training_values "primus-safe/.post-training-values.json"
 render_preflight "$values_yaml"

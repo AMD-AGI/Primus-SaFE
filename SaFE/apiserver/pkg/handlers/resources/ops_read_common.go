@@ -162,24 +162,22 @@ var crictlLogsFlagsBare = map[string]struct{}{
 // opsReadRunner runs one command through SSH. Tests replace it.
 var opsReadRunner = runOpsReadSSH
 
-// opsAgentCallerAllowed reports whether the request is from a configured operations-agent client.
-// Only VerifiedActorClient (Identity.ActorClient) counts: never ActorClientId (may be a subject)
-// and never UserId (an ordinary user's id_claim must not unlock root SSH).
+// opsAgentCallerAllowed reports whether the request is from a configured operations-agent client: the client calls
+// itself, or a client in ops_agent.via_client_ids calls with a token exchanged from the one of that client.
+// Only VerifiedActorClient (Identity.ActorClient) is trusted: never ActorClientId (may be a subject)
+// and never UserId (an ordinary user's id_claim must not unlock root SSH). PriorActor only narrows a trusted
+// via client to the requests of the operations agent.
 func opsAgentCallerAllowed(c *gin.Context) bool {
-	allowed := commonconfig.GetOpsAgentClientIds()
-	if len(allowed) == 0 {
+	agents := commonconfig.GetOpsAgentClientIds()
+	current := strings.TrimSpace(c.GetString(common.VerifiedActorClient))
+	if current == "" {
 		return false
 	}
-	id := strings.TrimSpace(c.GetString(common.VerifiedActorClient))
-	if id == "" {
-		return false
+	if slices.Contains(agents, current) {
+		return true
 	}
-	for _, allowedID := range allowed {
-		if id == allowedID {
-			return true
-		}
-	}
-	return false
+	prior := strings.TrimSpace(c.GetString(common.PriorActor))
+	return prior != "" && slices.Contains(commonconfig.GetOpsAgentViaClientIds(), current) && slices.Contains(agents, prior)
 }
 
 // authorizeOpsRead admits the operations agent only while it acts for a system administrator: the
@@ -198,8 +196,13 @@ func (h *Handler) authorizeOpsRead(c *gin.Context) error {
 	}, false)
 }
 
+// opsAgentCallerID names the caller in the logs: the client, and the one it passes the request on for.
 func opsAgentCallerID(c *gin.Context) string {
-	return strings.TrimSpace(c.GetString(common.VerifiedActorClient))
+	current := strings.TrimSpace(c.GetString(common.VerifiedActorClient))
+	if prior := strings.TrimSpace(c.GetString(common.PriorActor)); prior != "" {
+		return prior + " via " + current
+	}
+	return current
 }
 
 // opsReadCommandSummary is safe for logs and audit: the binary name and arg count only.

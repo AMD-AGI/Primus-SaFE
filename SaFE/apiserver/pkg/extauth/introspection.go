@@ -348,8 +348,9 @@ type introspectionAnswer struct {
 	Exp               json.Number `json:"exp"`
 	Restricted        bool        `json:"restricted"`
 	Act               *struct {
-		ClientID string `json:"client_id"`
-		Sub      string `json:"sub"`
+		ClientID string          `json:"client_id"`
+		Sub      string          `json:"sub"`
+		Act      json.RawMessage `json:"act"`
 	} `json:"act"`
 
 	// Directories are the directories an API key is limited to.
@@ -518,6 +519,10 @@ func (a *IntrospectionAuthenticator) identity(r *introspectionAnswer) (*Identity
 			return nil, errors.New("introspection answer has an act member without an actor")
 		}
 		id.ActorClient = actorClient(r.Act.ClientID, r.Act.Sub, r.ClientID)
+		var prior map[string]any
+		if json.Unmarshal(r.Act.Act, &prior) == nil {
+			id.PriorActor = actorName(prior)
+		}
 	}
 	if r.Exp != "" {
 		sec, err := parseUnix(r.Exp)

@@ -244,6 +244,15 @@ func TestIntrospectionMapsTheAnswer(t *testing.T) {
 			require.Equal(t, "svc-c", id.Actor)
 			require.Equal(t, "svc-c", id.ActorClient)
 		}},
+		{"act inside act: the party before the actor", map[string]any{"sub": "u1", "act": map[string]any{"client_id": "svc-a", "sub": "svc-a",
+			"act": map[string]any{"client_id": "svc-b", "sub": "svc-b", "act": map[string]any{"sub": "svc-c"}}}}, func(t *testing.T, id *Identity) {
+			require.Equal(t, "svc-a", id.ActorClient)
+			require.Equal(t, "svc-b", id.PriorActor)
+		}},
+		{"act inside act that names nobody", map[string]any{"sub": "u1", "act": map[string]any{"client_id": "svc-a", "act": "svc-b"}}, func(t *testing.T, id *Identity) {
+			require.Equal(t, "svc-a", id.ActorClient)
+			require.Empty(t, id.PriorActor)
+		}},
 		{"no act: not delegated", map[string]any{"sub": "u1", "token_type": "api_key"}, func(t *testing.T, id *Identity) {
 			require.False(t, id.Delegated())
 			require.Empty(t, id.Scopes)

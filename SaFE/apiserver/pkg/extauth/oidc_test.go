@@ -297,6 +297,28 @@ func TestOIDCDelegatedClaims(t *testing.T) {
 		})
 	}
 
+	for name, tt := range map[string]struct {
+		prior any // act.act; nil: none
+		want  string
+	}{
+		"none":                  {nil, ""},
+		"sub":                   {map[string]any{"sub": "svc-a"}, "svc-a"},
+		"client_id counts":      {map[string]any{"client_id": "svc-a", "sub": "svc-b"}, "svc-a"},
+		"only the one before":   {map[string]any{"sub": "svc-a", "act": map[string]any{"sub": "svc-b"}}, "svc-a"},
+		"not an object: nobody": {"svc-a", ""},
+	} {
+		t.Run("prior actor: "+name, func(t *testing.T) {
+			act := map[string]any{"sub": "svc-claw"}
+			if tt.prior != nil {
+				act["act"] = tt.prior
+			}
+			id, err := auth(a, f.sign("k1", map[string]any{"act": act, "client_id": "svc-claw", "scope": "safe.api"}))
+			require.NoError(t, err)
+			require.Equal(t, "svc-claw", id.ActorClient)
+			require.Equal(t, tt.want, id.PriorActor)
+		})
+	}
+
 	for name, act := range map[string]any{"no sub": map[string]any{}, "a string": "svc-bot", "empty sub": map[string]any{"sub": ""}, "blank members": map[string]any{"client_id": "", "sub": ""}} {
 		t.Run("malformed act: "+name, func(t *testing.T) {
 			// A broken delegation must never be read as the user's own login.

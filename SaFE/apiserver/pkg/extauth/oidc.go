@@ -195,16 +195,15 @@ func (a *OIDCAuthenticator) identity(std jwt.Claims, claims map[string]any) (*Id
 		m, isMap := act.(map[string]any)
 		actClient, _ := m["client_id"].(string)
 		actSub, _ := m["sub"].(string)
-		actor := actClient
-		if actor == "" {
-			actor = actSub
-		}
+		actor := actorName(m)
 		if !isMap || actor == "" {
 			// A malformed delegation must not be read as a direct login.
 			return nil, fmt.Errorf("%w: malformed act claim", ErrUnauthenticated)
 		}
 		id.Actor = actor
 		id.ActorClient = actorClient(actClient, actSub, claimString(claims, "client_id"))
+		prior, _ := m["act"].(map[string]any)
+		id.PriorActor = actorName(prior)
 		id.Scopes = tokenScopes(claims)
 	}
 	if r, ok := claims["restricted"].(bool); ok {

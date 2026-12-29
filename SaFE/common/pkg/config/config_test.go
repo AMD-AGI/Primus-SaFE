@@ -682,6 +682,10 @@ func TestOpsAgentClientIds(t *testing.T) {
 	testifyassert.Equal(t, []string{"svc-ops", "svc-ops-2"}, GetOpsAgentClientIds())
 	viper.Set("ops_agent.client_ids", "svc-a, svc-b")
 	testifyassert.Equal(t, []string{"svc-a", "svc-b"}, GetOpsAgentClientIds())
+
+	testifyassert.Empty(t, GetOpsAgentViaClientIds(), "nobody passes a request on by default")
+	viper.Set("ops_agent.via_client_ids", []string{"svc-claw", " "})
+	testifyassert.Equal(t, []string{"svc-claw"}, GetOpsAgentViaClientIds())
 }
 
 func TestDataplaneDebugAgent(t *testing.T) {
