@@ -31,6 +31,9 @@ export interface MenuEntry {
   canAccess?: boolean
   tooltip?: string
   dataTour?: string
+  // The view the page opens in from wherever it is opened, as the product tour points at the
+  // console's menu.
+  opensIn?: ConsoleView
   children?: MenuEntry[]
 }
 
@@ -60,10 +63,13 @@ export const inMenu = (sections: MenuSection[]) => sections.filter((s) => !s.out
 export const accountPages = (sections: MenuSection[]): MenuEntry[] =>
   sections.find((s) => s.outside === 'account')?.items ?? []
 
-// The view a page opens in. A page both views list stays in the current one, and so does a page of
-// the user card, which both views show; a page neither lists, such as a detail page, keeps the view
-// it was opened from.
+// The view a page opens in. A page whose entry names its view opens there. A page both views list
+// stays in the current one, and so does a page of the user card, which both views show; a page
+// neither lists, such as a detail page, keeps the view it was opened from.
 export function viewOfPage(menuPath: string, current: ConsoleView, menu: ConsoleMenu): ConsoleView {
+  const entries = [...menu.user, ...menu.admin].flatMap((section) => leafEntries(section.items))
+  const opensIn = entries.find((e) => e.opensIn && entryPath(e.index) === menuPath)?.opensIn
+  if (opensIn) return opensIn
   const fromUserCard = accountPages(menu.user).some((e) => entryPath(e.index) === menuPath)
   if (fromUserCard || lists(menu[current], menuPath)) return current
   const other: ConsoleView = current === 'user' ? 'admin' : 'user'
@@ -238,7 +244,13 @@ export function useConsoleMenu() {
         [
           { index: '/settings', name: 'Settings', elIcon: Setting },
           { index: '/manageapikeys', name: 'API Keys', elIcon: Key },
-          { index: '/userquickstart', name: 'Product tour', elIcon: Guide },
+          // Starts the tour, which a regular user sees by itself on their first sign-in only.
+          {
+            index: '/userquickstart?tour=1',
+            name: 'Product tour',
+            elIcon: Guide,
+            opensIn: 'user',
+          },
           { index: '/workspace-access', name: 'My access requests', elIcon: Tickets },
           { ...APPROVALS, name: 'Access approvals', canAccess: managesWorkspaces.value },
         ],

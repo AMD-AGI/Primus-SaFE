@@ -78,7 +78,7 @@ describe('who has an Admin view', () => {
     expect(account(menu.value.user)).toEqual([
       '/settings',
       '/manageapikeys',
-      '/userquickstart',
+      '/userquickstart?tour=1',
       '/workspace-access',
     ])
     expect(paths(menu.value.user)).not.toContain('/usermanage')
@@ -183,7 +183,9 @@ describe('the Quick Start tours find their menu entries in the view they open in
 
   it('the user tour, opened from the user card, finds its entries in the menu', () => {
     const { menu } = signIn('system-admin')
-    expect(account(menu.value.user)).toContain('/userquickstart')
+    expect(account(menu.value.user)).toContain('/userquickstart?tour=1')
+    // It points at the console's menu, so it opens there even from the Admin console.
+    expect(viewOfPage('/userquickstart', 'admin', menu.value)).toBe('user')
     expect(anchors(inMenu(menu.value.user))).toEqual(
       expect.arrayContaining(['menu-images', 'menu-training', 'menu-authoring', 'menu-secrets']),
     )

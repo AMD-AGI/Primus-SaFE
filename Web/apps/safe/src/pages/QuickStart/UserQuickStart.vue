@@ -260,7 +260,11 @@ onMounted(async () => {
     waitForEl('.qs-steps'),
   ])
 
-  if (user.shouldAutoShowUserQuickStart) {
+  // `?tour=1`, from "Start the tour" on the Homepage and "Product tour" in the user card, starts the
+  // tour for anybody; it is dropped at once, so that a reload shows the guide only.
+  const { tour, ...rest } = route.query
+  if (tour === '1') router.replace({ query: rest })
+  if (tour === '1' || user.shouldAutoShowUserQuickStart) {
     startTour(0)
   }
 })
