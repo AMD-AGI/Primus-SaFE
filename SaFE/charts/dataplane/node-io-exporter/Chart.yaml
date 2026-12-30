@@ -1,3 +1,8 @@
+#
+# Copyright (C) 2025-2026, Advanced Micro Devices, Inc. All rights reserved.
+# See LICENSE for license information.
+#
+
 apiVersion: v2
 name: node-io-exporter
 description: Optional node-exporter network and disk byte counters for SaFE
