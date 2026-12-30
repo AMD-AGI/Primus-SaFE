@@ -6,6 +6,9 @@
 global:
   storageClass: ""
   affinity: {}
+  # Set on every pod the chart creates, e.g. to run on tainted nodes; none by default.
+  tolerations: []
+  priorityClassName: ""
 
 victoriametrics:
   enabled: true
@@ -63,6 +66,9 @@ vmalert:
   ruleSelector:
     matchLabels:
       primus-safe.amd.com/managed-by: alert-controller # a label key, not a host; internal-scan: allow
+  # Rule groups of the data plane itself, e.g. recording rules, as in a VMRule's spec.groups. With them, vmalert runs
+  # these and the alert controller's rules, whatever ruleSelector says.
+  ruleGroups: []
   # Empty is the Service dataplane-alert-intake in the release namespace, port 8082.
   notifierUrl: ""
   # Added to every alert and every series of a recording rule.

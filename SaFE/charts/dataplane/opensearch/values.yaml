@@ -7,6 +7,9 @@ global:
   storageClass: ""
   imageRegistry: ""
   affinity: {}
+  # Set on every pod the chart creates, e.g. to run on tainted nodes; none by default.
+  tolerations: []
+  priorityClassName: ""
 
 opensearch:
   enabled: true
@@ -14,6 +17,28 @@ opensearch:
   name: "dataplane-logs"
   version: "2.11.0"
   httpPort: 9200
+
+  # A privileged init container sets vm.max_map_count to 262144 on the node. To leave the nodes as they are, turn it
+  # off and set node.store.allow_mmap: "false" in additionalConfig, which lifts the requirement.
+  setVMMaxMapCount: true
+  # opensearch.yml settings of every node, as strings.
+  additionalConfig: {}
+
+  # The pod that forms the cluster and is removed once the nodes are up.
+  bootstrap:
+    resources: {}
+
+  # Turn it on where every node is tainted: the operator's job that creates the admin user takes no tolerations and
+  # would stay pending. See templates/security-job.yaml.
+  securityJob:
+    enabled: false
+    resources:
+      requests:
+        cpu: 100m
+        memory: 1Gi
+      limits:
+        cpu: "1"
+        memory: 1Gi
 
   dashboards:
     enabled: false

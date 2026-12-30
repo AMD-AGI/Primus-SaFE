@@ -7,6 +7,9 @@ global:
   # The cluster label on every series; the dataplane suite sets it to the cluster's name.
   clusterName: ""
   affinity: {}
+  # Set on every pod the chart creates, e.g. to run on tainted nodes; none by default.
+  tolerations: []
+  priorityClassName: ""
 
 vmagent:
   enabled: true
@@ -108,6 +111,10 @@ vmagent:
       memory: "1Gi"
 
   extraScrapeConfigs: []
+
+  # The VMAgent's spec.remoteWriteSettings, e.g. maxDiskUsagePerURL: 500000000 to bound the queue vmagent keeps on
+  # the node while a target is away.
+  remoteWriteSettings: {}
 
   # Extra volumes for the vmagent pod, e.g. a bearer-token secret that an
   # extraScrapeConfigs job reads through bearer_token_file.

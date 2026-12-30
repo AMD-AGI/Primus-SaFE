@@ -8,6 +8,9 @@ replicaCount: 1
 global:
   # Replaces image.registry, e.g. for a pull-through cache.
   imageRegistry: ""
+  # The tolerations below replace these.
+  tolerations: []
+  priorityClassName: ""
 
 image:
   registry: docker.io

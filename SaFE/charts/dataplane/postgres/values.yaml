@@ -6,6 +6,9 @@
 global:
   storageClass: ""
   affinity: {}
+  # Set on every pod the chart creates, e.g. to run on tainted nodes; none by default.
+  tolerations: []
+  priorityClassName: ""
 
 # The PGO cluster. The primary is <name>-primary:5432, and PGO writes each user's credentials to the
 # Secret <name>-pguser-<user> (keys host, port, user, password, dbname, uri).

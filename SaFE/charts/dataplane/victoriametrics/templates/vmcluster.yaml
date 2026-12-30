@@ -33,6 +33,13 @@ spec:
     affinity:
       {{- toYaml . | nindent 6 }}
     {{- end }}
+    {{- with ($.Values.global | default dict).tolerations }}
+    tolerations:
+      {{- toYaml . | nindent 6 }}
+    {{- end }}
+    {{- with ($.Values.global | default dict).priorityClassName }}
+    priorityClassName: {{ . }}
+    {{- end }}
 
   vmselect:
     replicaCount: {{ .Values.victoriametrics.vmselect.replicas }}
@@ -57,6 +64,13 @@ spec:
     affinity:
       {{- toYaml . | nindent 6 }}
     {{- end }}
+    {{- with ($.Values.global | default dict).tolerations }}
+    tolerations:
+      {{- toYaml . | nindent 6 }}
+    {{- end }}
+    {{- with ($.Values.global | default dict).priorityClassName }}
+    priorityClassName: {{ . }}
+    {{- end }}
 
   vminsert:
     replicaCount: {{ .Values.victoriametrics.vminsert.replicas }}
@@ -65,5 +79,12 @@ spec:
     {{- with (.Values.global | default dict).affinity }}
     affinity:
       {{- toYaml . | nindent 6 }}
+    {{- end }}
+    {{- with ($.Values.global | default dict).tolerations }}
+    tolerations:
+      {{- toYaml . | nindent 6 }}
+    {{- end }}
+    {{- with ($.Values.global | default dict).priorityClassName }}
+    priorityClassName: {{ . }}
     {{- end }}
 {{- end }}

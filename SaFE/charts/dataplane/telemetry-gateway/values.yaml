@@ -8,6 +8,9 @@ replicaCount: 1
 global:
   # Replaces image.registry, e.g. for a pull-through cache.
   imageRegistry: ""
+  # The tolerations below replace these.
+  tolerations: []
+  priorityClassName: ""
 
 image:
   registry: docker.io
@@ -144,6 +147,8 @@ logs:
     tokenSecret:
       name: ""
       key: "token"
+      # Create the Secret with a random token, for a log puller in the same namespace.
+      generate: false
     opensearchPasswordSecret:
       name: ""
       key: "password"

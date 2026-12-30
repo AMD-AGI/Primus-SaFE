@@ -17,7 +17,12 @@ metadata:
   name: {{ .Release.Namespace }}-{{ $name }}
 rules:
   - apiGroups: [""]
+    {{- /* The proxy is for the kubelet jobs alone, and reaches more of the kubelet than its metrics. */}}
+    {{- if or .Values.vmagent.kubeletCadvisor.enabled .Values.vmagent.kubeletResource.enabled }}
     resources: [nodes, nodes/metrics, nodes/proxy, services, endpoints, pods, namespaces]
+    {{- else }}
+    resources: [nodes, nodes/metrics, services, endpoints, pods, namespaces]
+    {{- end }}
     verbs: [get, list, watch]
   - apiGroups: [discovery.k8s.io]
     resources: [endpointslices]

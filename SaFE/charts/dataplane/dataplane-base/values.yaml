@@ -1,0 +1,28 @@
+#
+# Copyright (C) 2025-2026, Advanced Micro Devices, Inc. All rights reserved.
+# See LICENSE for license information.
+#
+
+# Installed first, before the operators: the other charts name this priority class, and a LimitRange only
+# reaches the containers created after it.
+
+# A PriorityClass is cluster-scoped. Below 0, the data plane is evicted and preempted before every pod that
+# names no class, such as the control plane services it shares its nodes with.
+priorityClass:
+  create: true
+  name: primus-safe-dataplane
+  value: -10
+
+# What a container of the namespace gets when its chart sets nothing: the sidecars and jobs the operators
+# add have no values to set. Memory requests equal the limits, so a node under memory pressure is not
+# overcommitted by the data plane.
+limitRange:
+  enabled: true
+  default:
+    cpu: "1"
+    memory: 256Mi
+    ephemeral-storage: 2Gi
+  defaultRequest:
+    cpu: 20m
+    memory: 256Mi
+    ephemeral-storage: 100Mi
