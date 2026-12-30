@@ -1,0 +1,42 @@
+#
+# Copyright (C) 2025-2026, Advanced Micro Devices, Inc. All rights reserved.
+# See LICENSE for license information.
+#
+
+# Install only where these node-exporter counters are not already scraped.
+# The vm-operator must watch the release namespace.
+global:
+  imageRegistry: ""
+image:
+  registry: docker.io
+  repository: prom/node-exporter
+  tag: v1.9.1
+  pullPolicy: IfNotPresent
+imagePullSecrets: []
+
+# Host networking is needed for netdev to see node rather than Pod interfaces.
+# Reserve this port on selected nodes and restrict inbound access to vmagent.
+port: 19100
+nodeSelector: {}
+
+# Keep collecting metrics on nodes tainted by the fault controller.
+tolerations:
+  - operator: Exists
+
+# NotReady nodes count against the rollout budget. Use a share of the fleet
+# rather than the DaemonSet default of one unavailable pod.
+updateStrategy:
+  maxUnavailable: 10%
+
+resources:
+  requests:
+    cpu: 10m
+    memory: 24Mi
+  limits:
+    cpu: 250m
+    memory: 128Mi
+
+scrape:
+  interval: 30s
+  timeout: 10s
+  labels: {}
