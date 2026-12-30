@@ -54,7 +54,7 @@ func (h *Handler) clusterOpsRead(c *gin.Context) (interface{}, error) {
 			"user", c.GetString(common.UserId), "tokenJti", c.GetString(common.TokenJti), "command", summary)
 		return nil, commonerrors.NewInternalError(fmt.Sprintf("ssh exec failed: %v", err))
 	}
-	result.Stdout = hideDescribedEnvironment(command, result.Stdout)
+	result.Stdout = hideCephClusterSpec(command, hideDescribedEnvironment(command, result.Stdout))
 	klog.InfoS("operations agent cluster exec",
 		"cluster", cluster.Name, "master", result.Target, "client", opsAgentCallerID(c),
 		"user", c.GetString(common.UserId), "tokenJti", c.GetString(common.TokenJti), "command", summary,

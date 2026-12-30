@@ -442,7 +442,7 @@ func TestClusterOpsRead_RunsOnMaster(t *testing.T) {
 	assert.Equal(t, "master-1", got.Target)
 
 	opsReadRunner = func(context.Context, client.Client, []*v1.Node, *v1.Node, *v1.Cluster, string) (*view.OpsReadResponse, error) {
-		return &view.OpsReadResponse{Stdout: "    Environment:\n      TOKEN:  s3cret\n    Mounts:  <none>\n"}, nil
+		return &view.OpsReadResponse{Stdout: "    Environment:\n      TOKEN:  s3cret\n    Mounts:  <none>\nKind:  CephCluster\nSpec:\n  Name:  disk-1\n"}, nil
 	}
 	rsp = httptest.NewRecorder()
 	c, _ = gin.CreateTestContext(rsp)
@@ -454,6 +454,7 @@ func TestClusterOpsRead_RunsOnMaster(t *testing.T) {
 	h.ClusterOpsRead(c)
 	require.Equal(t, http.StatusOK, rsp.Code)
 	assert.NotContains(t, rsp.Body.String(), "s3cret", "the answer leaves environment variables out")
+	assert.NotContains(t, rsp.Body.String(), "disk-1", "the answer leaves the Spec of a CephCluster out")
 }
 
 func TestOpsRead_SSHFailure(t *testing.T) {
@@ -604,6 +605,42 @@ func TestHideDescribedEnvironment(t *testing.T) {
 	}
 	assert.NotContains(t, hideDescribedEnvironment("kubectl describe pod a", "    Environment:\n      TOKEN:  s3cret"), "s3cret", "output cut at the limit")
 	assert.Equal(t, described, hideDescribedEnvironment("kubectl logs pod-1 -n x", described), "only describe prints it")
+}
+
+func TestHideCephClusterSpec(t *testing.T) {
+	described := strings.Join([]string{
+		"Name:         rook-ceph",
+		"Kind:         CephCluster",
+		"Metadata:",
+		"  Generation:        4",
+		"Spec:",
+		"  Storage:",
+		"    Nodes:",
+		"      Devices:",
+		"        Name:  /dev/disk/by-path/pci-1",
+		"",
+		"    Use All Nodes:  false",
+		"Status:",
+		"  Ceph:",
+		"    Details:",
+		"      OSD_DOWN:",
+		"        Message:   3 osds down",
+		"    Health:        HEALTH_WARN",
+		"Events:            <none>",
+		"",
+		"",
+		"Name:         class-1",
+		"Kind:         NodeClass",
+		"Spec:",
+		"  Size:  8",
+	}, "\n")
+	got := hideCephClusterSpec("kubectl describe cephcluster -n rook-ceph", described)
+	assert.Contains(t, got, "  Generation:        4\nSpec:  <not shown>\nStatus:\n  Ceph:\n    Details:\n")
+	assert.Contains(t, got, "Message:   3 osds down\n    Health:        HEALTH_WARN\nEvents:            <none>\n")
+	assert.NotContains(t, got, "/dev/disk")
+	assert.NotContains(t, got, "Use All Nodes")
+	assert.True(t, strings.HasSuffix(got, "Kind:         NodeClass\nSpec:\n  Size:  8"), "the Spec of another kind stays")
+	assert.Equal(t, described, hideCephClusterSpec("kubectl logs pod-1 -n x", described), "only describe prints it")
 }
 
 func TestLimitedWriter(t *testing.T) {
