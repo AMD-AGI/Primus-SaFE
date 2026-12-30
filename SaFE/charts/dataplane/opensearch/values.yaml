@@ -10,6 +10,8 @@ global:
   # Set on every pod the chart creates, e.g. to run on tainted nodes; none by default.
   tolerations: []
   priorityClassName: ""
+  # Keep the replicas of each component on different nodes; one that finds no free node waits. Off by default.
+  spreadReplicas: false
 
 opensearch:
   enabled: true

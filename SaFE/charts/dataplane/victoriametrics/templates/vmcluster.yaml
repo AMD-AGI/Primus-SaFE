@@ -40,6 +40,16 @@ spec:
     {{- with ($.Values.global | default dict).priorityClassName }}
     priorityClassName: {{ . }}
     {{- end }}
+    {{- if ($.Values.global | default dict).spreadReplicas }}
+    topologySpreadConstraints:
+      - maxSkew: 1
+        topologyKey: kubernetes.io/hostname
+        whenUnsatisfiable: DoNotSchedule
+        labelSelector:
+          matchLabels:
+            app.kubernetes.io/name: vmstorage
+            app.kubernetes.io/instance: {{ $.Values.victoriametrics.name }}
+    {{- end }}
 
   vmselect:
     replicaCount: {{ .Values.victoriametrics.vmselect.replicas }}
@@ -71,6 +81,16 @@ spec:
     {{- with ($.Values.global | default dict).priorityClassName }}
     priorityClassName: {{ . }}
     {{- end }}
+    {{- if ($.Values.global | default dict).spreadReplicas }}
+    topologySpreadConstraints:
+      - maxSkew: 1
+        topologyKey: kubernetes.io/hostname
+        whenUnsatisfiable: DoNotSchedule
+        labelSelector:
+          matchLabels:
+            app.kubernetes.io/name: vmselect
+            app.kubernetes.io/instance: {{ $.Values.victoriametrics.name }}
+    {{- end }}
 
   vminsert:
     replicaCount: {{ .Values.victoriametrics.vminsert.replicas }}
@@ -86,5 +106,15 @@ spec:
     {{- end }}
     {{- with ($.Values.global | default dict).priorityClassName }}
     priorityClassName: {{ . }}
+    {{- end }}
+    {{- if ($.Values.global | default dict).spreadReplicas }}
+    topologySpreadConstraints:
+      - maxSkew: 1
+        topologyKey: kubernetes.io/hostname
+        whenUnsatisfiable: DoNotSchedule
+        labelSelector:
+          matchLabels:
+            app.kubernetes.io/name: vminsert
+            app.kubernetes.io/instance: {{ $.Values.victoriametrics.name }}
     {{- end }}
 {{- end }}

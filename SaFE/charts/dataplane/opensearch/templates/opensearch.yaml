@@ -76,6 +76,16 @@ spec:
       {{- with ($.Values.global | default dict).priorityClassName }}
       priorityClassName: {{ . }}
       {{- end }}
+      {{- if ($.Values.global | default dict).spreadReplicas }}
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: DoNotSchedule
+          labelSelector:
+            matchLabels:
+              opster.io/opensearch-cluster: {{ $.Values.opensearch.name }}
+              opster.io/opensearch-nodepool: {{ .name }}
+      {{- end }}
   {{- end }}
 
   security:
