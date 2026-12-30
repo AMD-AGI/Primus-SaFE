@@ -70,6 +70,20 @@ var egressSidecarRequests = map[string]string{
 	string(corev1.ResourceMemory): "64Mi",
 }
 
+// egressSidecarStartupProbe returns the startup probe of the egress sidecar: its API answers.
+// The kubelet starts the containers after the sidecar once the probe succeeds. The probe runs
+// inside the sidecar, whose API listens on the Pod's loopback only.
+func egressSidecarStartupProbe() map[string]interface{} {
+	return map[string]interface{}{
+		"exec": map[string]interface{}{
+			"command": []interface{}{"wget", "-q", "-O", "/dev/null", "http://" + egressSidecarAddr + "/status"},
+		},
+		"periodSeconds":    int64(1),
+		"timeoutSeconds":   int64(5),
+		"failureThreshold": int64(60),
+	}
+}
+
 // virtualKubeletEgressDrop is what every container other than the egress sidecar drops
 // in a virtual-kubelet Sandbox that has the sidecar: a packet socket (NET_RAW) sends
 // frames the sidecar's rules do not see.
@@ -147,7 +161,8 @@ func applySandboxPodSecurity(obj *unstructured.Unstructured, workload *v1.Worklo
 // envd at it, when the Workload carries egressControlAnnotation and the Pod has
 // envd-injector, whose image the sidecar runs, the session identity volume and the
 // Router public key. The sidecar mounts no volume another
-// container can write. In a privileged Sandbox every container, the sidecar included, runs
+// container can write, and the containers after it start once its startup probe
+// succeeds. In a privileged Sandbox every container, the sidecar included, runs
 // privileged: the other containers hold NET_ADMIN and the node filesystem as well, so the
 // sidecar's rules do not bind them. Otherwise it removes both. It reports whether the
 // sidecar is present.
@@ -200,6 +215,7 @@ func setEgressSidecar(obj *unstructured.Unstructured, workload *v1.Workload,
 				"requests": requests,
 				"limits":   map[string]interface{}{"memory": "256Mi"},
 			},
+			"startupProbe": egressSidecarStartupProbe(),
 		}
 		kept = append(kept[:injector+1], append([]interface{}{sidecar}, kept[injector+1:]...)...)
 	}
