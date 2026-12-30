@@ -34,44 +34,76 @@ type nodeSeries struct {
 	Points [][2]float64 `json:"points"`
 }
 
-// Each expression is scoped to the resolved host. Aggregate away scrape labels
-// before joining panels so the browser gets neither arbitrary series nor labels.
-var nodePanels = []struct{ name, expr string }{
+type nodePanel struct{ name, expr string }
+
+// Prefer native byte counters. The older GPU dashboard uses decimal MB.
+// Select one source per device, never sum across duplicate scrape jobs.
+var nodePanels = []nodePanel{
 	{"gpuUtilization", `max by(address,gpu_id) (gpu_utilization{node=$host})`},
-	{"gpuMemoryUsed", `max by(address,gpu_id) (gpu_vram_used_bytes{node=$host}) / 1073741824`},
+	{"gpuMemoryUsed", `(max by(address,gpu_id) (gpu_vram_used_bytes{node=$host}) or on(gpu_id)
+		(max by(gpu_id) (gpu_total_vram{node=$host}) - max by(gpu_id) (gpu_free_vram{node=$host})) * 1e6) / 1073741824`},
 	{"gpuTemperature", `max by(address,gpu_id) (gpu_temperature_junction_celsius{node=$host})`},
 	{"gpuPower", `max by(address,gpu_id) (gpu_socket_power_watts{node=$host})`},
-	{"cpuUtilization", `100 * (1 - avg(rate(node_cpu_seconds_total{node=$host,mode="idle"}[2m])))`},
-	{"memoryUsed", `(max(node_memory_MemTotal_bytes{node=$host}) - max(node_memory_MemAvailable_bytes{node=$host})) / 1073741824`},
-	{"networkRx", `sum(rate(node_network_receive_bytes_total{node=$host,device!="lo"}[2m])) * 8 / 1e6`},
-	{"networkTx", `sum(rate(node_network_transmit_bytes_total{node=$host,device!="lo"}[2m])) * 8 / 1e6`},
-	{"rdmaRx", `sum by(device) (rate(rdma_rx_bytes_total{node=$host}[2m])) * 8 / 1e9`},
-	{"rdmaTx", `sum by(device) (rate(rdma_tx_bytes_total{node=$host}[2m])) * 8 / 1e9`},
-	{"diskRead", `sum by(device) (rate(node_disk_read_bytes_total{node=$host,device=~"nvme[0-9]+n[0-9]+|sd[a-z]+"}[2m])) / 1048576`},
-	{"diskWrite", `sum by(device) (rate(node_disk_written_bytes_total{node=$host,device=~"nvme[0-9]+n[0-9]+|sd[a-z]+"}[2m])) / 1048576`},
+	{"cpuUtilization", `100 * max(rate(node_cpu_usage_seconds_total{node=$host}[2m])) /
+		(max(kube_node_status_capacity{node=$host,resource="cpu"}) > 0)
+		or 100 * (1 - avg(rate(node_cpu_seconds_total{node=$host,mode="idle"}[2m])))`},
+	{"memoryUsed", `(max(node_memory_working_set_bytes{node=$host}) or
+		(max(node_memory_MemTotal_bytes{node=$host}) - max(node_memory_MemAvailable_bytes{node=$host}))) / 1073741824`},
+	{"networkRx", `max by(device) (rate(node_network_receive_bytes_total{node=$host,device=~"eth[0-9]+|en[a-z0-9_.-]+|ib[0-9]+"}[2m])) * 8 / 1e6`},
+	{"networkTx", `max by(device) (rate(node_network_transmit_bytes_total{node=$host,device=~"eth[0-9]+|en[a-z0-9_.-]+|ib[0-9]+"}[2m])) * 8 / 1e6`},
+	{"rdmaRx", rdmaRate("rx")},
+	{"rdmaTx", rdmaRate("tx")},
+	{"diskRead", `max by(device) (rate(node_disk_read_bytes_total{node=$host,device=~"nvme[0-9]+n[0-9]+|sd[a-z]+|vd[a-z]+"}[2m])) / 1048576`},
+	{"diskWrite", `max by(device) (rate(node_disk_written_bytes_total{node=$host,device=~"nvme[0-9]+n[0-9]+|sd[a-z]+|vd[a-z]+"}[2m])) / 1048576`},
+}
+
+func rdmaRate(direction string) string {
+	return strings.ReplaceAll(`sum by(device) (
+		max by(device,port) (rate(rdma_$dir_bytes_total{node=$host}[2m]))
+		or on(device) max by(device,port) (label_replace(rate(rdma_stat_$dir_bytes{node=$host}[2m]),
+			"device", "$1", "rdma_dev_name", "(.+)"))
+	) * 8 / 1e9`, "$dir", direction)
+}
+
+var driverPanels = []nodePanel{
 	{"driverCount", `max by(instance) (device_exporter_gpu_driver_count{node=$host})`},
 	{"driverScan", `max by(instance) (device_exporter_gpu_driver_scan_timestamp_seconds{node=$host})`},
 }
 
-func nodeMetricQuery(host string) string {
-	parts := make([]string, 0, len(nodePanels))
-	for _, p := range nodePanels {
+func nodeMetricQuery(host string, panels []nodePanel) string {
+	parts := make([]string, 0, len(panels))
+	for _, p := range panels {
 		expr := strings.ReplaceAll(p.expr, "$host", strconv.Quote(host))
 		parts = append(parts, `label_replace(`+expr+`, "panel", "`+p.name+`", "__name__", ".*")`)
 	}
 	return strings.Join(parts, " or ")
 }
 
-// One query per page load, at most 241 points per series. Align the last
-// evaluation with now so that even a 24h view gets a recent driver sample.
-func readNodeMetrics(ctx context.Context, dp *dataplaneclient.Client, host string, window time.Duration, now time.Time) nodeMeasurements {
+// At most 241 evaluations per series. Keep range caching enabled for trends.
+func readNodeMetrics(ctx context.Context, dp *dataplaneclient.Client, host string, window time.Duration, now time.Time) []nodeSeries {
 	params := url.Values{
-		"query": {nodeMetricQuery(host)},
+		"query": {nodeMetricQuery(host, nodePanels)},
 		"start": {strconv.FormatInt(now.Add(-window).Unix(), 10)},
 		"end":   {strconv.FormatInt(now.Unix(), 10)},
 		"step":  {strconv.Itoa(max(15, int(window.Seconds())/240))},
 	}
 	raw, err := dp.Do(ctx, http.MethodPost, "/prometheus/api/v1/query_range", nil,
+		[]byte(params.Encode()), "application/x-www-form-urlencoded")
+	if err != nil {
+		return nil
+	}
+	return decodeNodeMeasurements(raw, now).Metrics
+}
+
+// VictoriaMetrics aligns range evaluations to the step (up to 360s). A
+// separate instant query keeps the 180s freshness check independent of zoom.
+func readDriverScan(ctx context.Context, dp *dataplaneclient.Client, host string, now time.Time) nodeMeasurements {
+	params := url.Values{
+		"query":   {nodeMetricQuery(host, driverPanels)},
+		"time":    {strconv.FormatInt(now.Unix(), 10)},
+		"nocache": {"1"},
+	}
+	raw, err := dp.Do(ctx, http.MethodPost, "/prometheus/api/v1/query", nil,
 		[]byte(params.Encode()), "application/x-www-form-urlencoded")
 	if err != nil {
 		return nodeMeasurements{}
@@ -85,6 +117,7 @@ func decodeNodeMeasurements(raw []byte, now time.Time) nodeMeasurements {
 		Data   struct {
 			Result []struct {
 				Metric map[string]string
+				Value  [2]any
 				Values [][2]any
 			}
 		}
@@ -105,6 +138,9 @@ func decodeNodeMeasurements(raw []byte, now time.Time) nodeMeasurements {
 		}
 		if series.Device == "" {
 			series.Device = row.Metric["device"]
+		}
+		if row.Value[0] != nil {
+			row.Values = append(row.Values, row.Value)
 		}
 		for _, pair := range row.Values {
 			ts, ok := pair[0].(float64)

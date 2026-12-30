@@ -61,13 +61,13 @@ func (h *Handler) getNodeObservability(c *gin.Context) (interface{}, error) {
 	if err != nil {
 		return &nodeObservability{Unavailable: []string{"cluster"}}, nil
 	}
-	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	readCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	core := factory.ClientSet().CoreV1()
 	var result nodeObservability
 	var wg sync.WaitGroup
 	wg.Go(func() {
-		n, err := core.Nodes().Get(ctx, host, metav1.GetOptions{})
+		n, err := core.Nodes().Get(readCtx, host, metav1.GetOptions{})
 		if err == nil {
 			result.Capacity = nodeGPUCapacity(n.Status.Capacity)
 			result.Unschedulable = &n.Spec.Unschedulable
@@ -82,8 +82,13 @@ func (h *Handler) getNodeObservability(c *gin.Context) (interface{}, error) {
 	})
 	dp, err := dataplaneclient.New(core.RESTClient(), dataplaneclient.Options{Caller: dataplaneclient.CallerAPIServer})
 	if err == nil {
+		now := time.Now()
 		wg.Go(func() {
-			result.nodeMeasurements = readNodeMetrics(ctx, dp, host, window, time.Now())
+			result.Metrics = readNodeMetrics(readCtx, dp, host, window, now)
+		})
+		wg.Go(func() {
+			scan := readDriverScan(readCtx, dp, host, now)
+			result.DriverCount, result.DriverObservedAt = scan.DriverCount, scan.DriverObservedAt
 		})
 	}
 	wg.Wait()
