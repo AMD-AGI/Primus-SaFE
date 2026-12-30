@@ -1,0 +1,28 @@
+# Install only where these node-exporter counters are not already scraped.
+# The vm-operator must watch the release namespace.
+global:
+  imageRegistry: ""
+image:
+  registry: docker.io
+  repository: prom/node-exporter
+  tag: v1.9.1
+  pullPolicy: IfNotPresent
+imagePullSecrets: []
+
+# Host networking is needed for netdev to see node rather than Pod interfaces.
+# Reserve this port on selected nodes and restrict inbound access to vmagent.
+port: 19100
+nodeSelector: {}
+tolerations: []
+resources:
+  requests:
+    cpu: 10m
+    memory: 24Mi
+  limits:
+    cpu: 250m
+    memory: 128Mi
+
+scrape:
+  interval: 30s
+  timeout: 10s
+  labels: {}

@@ -1,0 +1,6 @@
+apiVersion: v2
+name: node-io-exporter
+description: Optional node-exporter network and disk byte counters for SaFE
+type: application
+version: 0.1.0
+appVersion: "1.9.1"
