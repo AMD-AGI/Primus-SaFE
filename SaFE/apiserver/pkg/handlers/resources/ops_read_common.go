@@ -131,6 +131,8 @@ var kubectlResourcesAllowed = map[string]struct{}{
 	"deployments": {}, "deployment": {}, "deploy": {},
 	"daemonsets": {}, "daemonset": {}, "ds": {},
 	"nodeclasses.autopilot.amd.com": {}, "gpupools.autopilot.amd.com": {},
+	// The health of the Ceph storage, which a reboot of a node with storage daemons touches.
+	"cephclusters": {}, "cephcluster": {}, "cephclusters.ceph.rook.io": {},
 }
 
 // journalctlFlagsTakingValue / journalctlFlagsBare are the only flags allowed after journalctl.

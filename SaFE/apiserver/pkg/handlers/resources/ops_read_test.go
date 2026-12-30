@@ -164,6 +164,10 @@ func TestValidateOpsReadCommand(t *testing.T) {
 		"kubectl top pods -v=9",
 		"kubectl version --client-key=x",
 		"kubectl version --client-certificate x",
+		"kubectl get cephcluster -n rook-ceph -o yaml",
+		"kubectl get cephcluster,secrets -n rook-ceph",
+		"kubectl get cephobjectstoreusers -n rook-ceph",
+		"kubectl delete cephcluster rook-ceph -n rook-ceph",
 	} {
 		assert.Error(t, validateOpsReadCommand(command, opsReadOnMaster), command)
 	}
@@ -175,6 +179,10 @@ func TestValidateOpsReadCommand(t *testing.T) {
 		"kubectl describe pod secret-reader -n x",
 		"kubectl get daemonsets -A -o name",
 		"kubectl describe gpupools.autopilot.amd.com pool-1",
+		"kubectl get cephcluster -n rook-ceph",
+		"kubectl -n rook-ceph get cephcluster",
+		"kubectl describe cephcluster -n rook-ceph",
+		"kubectl get cephclusters.ceph.rook.io -A",
 	} {
 		assert.NoError(t, validateOpsReadCommand(command, opsReadOnMaster), command)
 	}
