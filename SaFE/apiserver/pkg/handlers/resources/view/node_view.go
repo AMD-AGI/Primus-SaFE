@@ -133,6 +133,8 @@ type NodeResponseItem struct {
 
 type GetNodeResponse struct {
 	NodeResponseItem
+	// GPU counts are reported only for a single node. Missing counts are unknown.
+	GPUCounts NodeGPUCounts `json:"gpuCounts"`
 	// Node flavor ID
 	FlavorId string `json:"flavorId"`
 	// Node template ID
@@ -145,6 +147,11 @@ type GetNodeResponse struct {
 	LastStartupTime string `json:"lastStartupTime"`
 }
 
+type NodeGPUCounts struct {
+	Expected  *int64 `json:"expected,omitempty"`
+	Allocated *int64 `json:"allocated,omitempty"`
+}
+
 type WorkloadInfo struct {
 	// Workload ID
 	Id string `json:"id"`
@@ -154,6 +161,9 @@ type WorkloadInfo struct {
 	UserId string `json:"userId"`
 	// Workspace that the workload belongs to
 	WorkspaceId string `json:"workspaceId"`
+	// Local requests, including fractional CPU cores. Omitted from lists.
+	Resources map[string]float64 `json:"resources,omitempty"`
+	PodCount  int                `json:"podCount,omitempty"`
 	// OwnerId is the id of the submitter, which UserId holds the name of; it is not part of the answer
 	OwnerId string `json:"-"`
 }

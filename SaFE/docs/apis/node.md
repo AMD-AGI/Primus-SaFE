@@ -272,6 +272,12 @@ Only fields not already covered by "List Nodes" are listed below. Other fields s
 | taints | object | The taints on node                            |
 | labels | object | The labels by customer                        |
 | lastStartupTime | string    | The last startup time on node (RFC3339Short)  |
+| gpuCounts.expected | integer | GPUs specified by the node flavor, if known |
+| gpuCounts.allocated | integer | GPU requests across all running SaFE workloads on the node, before visibility filtering |
+| workloads[].podCount | integer | Active Pods of this visible workload on this node |
+| workloads[].resources | object | Local requests by resource name: fractional CPU cores, memory and storage in bytes, devices in units |
+
+An omitted count is unknown, not zero. The visible workload rows need not add up to the node-wide allocation. List responses do not include these extra fields.
 
 ---
 
@@ -611,6 +617,26 @@ Retry node manage or unmanage operations when needed.
 | successNodes[].hasPods | bool | Whether management pods were found |
 | successNodes[].podsDeleted | string[] | Names of deleted pods (omitted if hasPods is false) |
 | failedNodes | array | Details of failed nodes (null if all succeeded) |
+
+---
+
+### 12. Get Node Observability
+
+`GET /api/v1/nodes/{nodeId}/observability?range=1h` requires the same access as Get Node Details.
+`range` accepts `15m`, `1h` (default), `6h` or `24h`. Other values return HTTP 400.
+
+- `capacity` is the Kubernetes GPU capacity, not allocatable GPUs. `unschedulable` and `conditions` come from the Kubernetes Node. Only system administrators receive condition messages.
+- `driverCount` is the latest successful driver count, omitted when missing or older than 180 seconds. `driverObservedAt` is the scan time in UTC (RFC 3339). The scan is queried independently of the chart range.
+- `metrics[]` contains `name`, optional `device` and `points` as `[Unix seconds, value]` pairs. An absent series means no usable samples, not zero.
+- `unavailable[]` indicates a missing node mapping (`node`), cluster client (`cluster`), Kubernetes read (`kubernetesNode`), fresh GPU scan on a GPU node (`driverCount`) or all trends (`metrics`). Available sources can still return HTTP 200.
+
+Panel units:
+
+- `cpuUtilization`, `gpuUtilization`: percent. CPU is normalized to node capacity.
+- `memoryUsed`, `gpuMemoryUsed`: GiB. Host memory prefers the kubelet working set, falling back to total minus available. GPU memory prefers used bytes, falling back to total minus free in decimal MB.
+- `gpuTemperature`: junction temperature in degrees Celsius. `gpuPower`: watts.
+- `networkRx`, `networkTx`: Mb/s per interface. `rdmaRx`, `rdmaTx`: Gb/s per RDMA device.
+- `diskRead`, `diskWrite`: MiB/s per whole block device.
 
 ---
 ## Node Status
