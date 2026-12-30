@@ -84,6 +84,7 @@ func InitCustomRouters(e *gin.Engine, h *Handler) {
 			nodes.PATCH(fmt.Sprintf("/:%s", common.Name), middleware.Audit("node"), h.PatchNode)
 			nodes.GET(fmt.Sprintf("/:%s/logs", common.Name), h.GetNodePodLog)
 			nodes.GET(fmt.Sprintf("/:%s/reboot/logs", common.Name), h.ListNodeRebootLog)
+			nodes.GET(fmt.Sprintf("/:%s/observability", common.Name), h.GetNodeObservability)
 			nodes.POST(fmt.Sprintf("/:%s/ops-read", common.Name), middleware.AuditRead("node-ops-read", "command"), h.NodeOpsRead)
 			nodes.GET("", h.ListNode)
 			nodes.GET(fmt.Sprintf("/:%s", common.Name), h.GetNode)

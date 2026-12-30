@@ -37,6 +37,7 @@ import (
 	commonerrors "github.com/AMD-AIG-AIMA/SAFE/common/pkg/errors"
 	commonfaults "github.com/AMD-AIG-AIMA/SAFE/common/pkg/faults"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/quantity"
+	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/usage"
 	commonutils "github.com/AMD-AIG-AIMA/SAFE/common/pkg/utils"
 	commonworkload "github.com/AMD-AIG-AIMA/SAFE/common/pkg/workload"
 	"github.com/AMD-AIG-AIMA/SAFE/utils/pkg/backoff"
@@ -772,6 +773,15 @@ func (h *Handler) getNode(c *gin.Context) (interface{}, error) {
 		}
 	}
 	result := cvtToGetNodeResponse(node, usedResource, nodeContributesAvailable(node, workspaceFlavor))
+	flavorID := node.GetSpecNodeFlavor()
+	if flavorID == "" {
+		flavorID = result.FlavorId
+	}
+	if flavorID != "" {
+		if flavor, err := h.getAdminNodeFlavor(ctx, flavorID); err == nil && flavor.Spec.Gpu != nil {
+			result.GPUCounts.Expected = pointer.Int64(flavor.Spec.Gpu.Quantity.Value())
+		}
+	}
 	own, err := h.accessController.OwnWorkloadsOnly(c)
 	if err != nil {
 		return nil, err
@@ -992,8 +1002,9 @@ func (h *Handler) getAdminNode(ctx context.Context, name string) (*v1.Node, erro
 }
 
 type resourceInfo struct {
-	resource  corev1.ResourceList
-	workloads []view.WorkloadInfo
+	resource      corev1.ResourceList
+	workloads     []view.WorkloadInfo
+	allocatedGPUs int64
 }
 
 // getAllUsedResourcePerNode retrieves the amount of resources currently in use on each node.
@@ -1031,27 +1042,79 @@ func (h *Handler) getAllUsedResourcePerNode(ctx context.Context,
 // getUsedResource retrieves resource usage information for a specific node.
 // Calculates the resources currently consumed by workloads on the specified node.
 func (h *Handler) getUsedResource(ctx context.Context, node *v1.Node) (*resourceInfo, error) {
-	if v1.GetWorkspaceId(node) == "" {
+	workspace, cluster := v1.GetWorkspaceId(node), v1.GetClusterId(node)
+	if cluster == "" && workspace == "" {
 		return nil, nil
 	}
-	workloads, err := h.getRunningWorkloads(ctx, v1.GetClusterId(node), []string{v1.GetWorkspaceId(node)})
+	// Pods from a previous workspace can still be on the node. Count their GPUs
+	// without widening the workspace scope of the existing response fields.
+	var workspaces []string
+	if cluster == "" {
+		workspaces = []string{workspace}
+	}
+	workloads, err := h.getRunningWorkloads(ctx, cluster, workspaces)
 	if err != nil {
 		return nil, err
 	}
 	result := new(resourceInfo)
 	for _, w := range workloads {
+		// GetResourcesPerNode parses the entire request before filtering by node.
+		// Skip unrelated workloads so a malformed request elsewhere cannot affect this node.
+		pods := workloadNodePodCount(w, node.Name)
+		if pods == 0 {
+			continue
+		}
 		resourcePerNode, err := commonworkload.GetResourcesPerNode(w, node.Name)
 		if err != nil {
-			return nil, err
+			return nil, commonerrors.NewInternalError("failed to calculate node resource requests")
 		}
 		resList, ok := resourcePerNode[node.Name]
 		if !ok {
 			continue
 		}
+		for name, amount := range resList {
+			if usage.IsGPUResource(string(name)) {
+				result.allocatedGPUs += amount.Value()
+			}
+		}
+		if workspace == "" || v1.GetWorkspaceId(w) != workspace || w.Spec.Workspace != workspace {
+			continue
+		}
 		result.resource = quantity.AddResource(result.resource, resList)
-		result.workloads = append(result.workloads, generateWorkloadInfo(w))
+		info := generateWorkloadInfo(w)
+		info.PodCount = pods
+		info.Resources = make(map[string]float64, len(resList))
+		for name, amount := range resList {
+			if name == corev1.ResourceCPU {
+				info.Resources[string(name)] = float64(amount.MilliValue()) / 1000
+			} else {
+				info.Resources[string(name)] = float64(amount.Value())
+			}
+		}
+		result.workloads = append(result.workloads, info)
 	}
 	return result, nil
+}
+
+func workloadNodePodCount(w *v1.Workload, name string) int {
+	count := 0
+	if len(w.Status.NodeUsage) != 0 {
+		for _, u := range w.Status.NodeUsage {
+			if u.Node == name {
+				for _, n := range u.Active {
+					count += max(0, n)
+				}
+			}
+		}
+		return count
+	}
+	for i := range w.Status.Pods {
+		p := &w.Status.Pods[i]
+		if p.AdminNodeName == name && v1.IsPodRunning(p) {
+			count++
+		}
+	}
+	return count
 }
 
 // generateNode creates a new node object based on the creation request.
@@ -1370,6 +1433,9 @@ func cvtToNodeResponseItem(node *v1.Node, usedResource *resourceInfo, contribute
 func cvtToGetNodeResponse(n *v1.Node, usedResource *resourceInfo, contributesAvail bool) view.GetNodeResponse {
 	result := view.GetNodeResponse{
 		NodeResponseItem: cvtToNodeResponseItem(n, usedResource, contributesAvail),
+	}
+	if usedResource != nil {
+		result.GPUCounts.Allocated = pointer.Int64(usedResource.allocatedGPUs)
 	}
 	result.FlavorId = v1.GetNodeFlavorId(n)
 	result.Taints = getPrimusTaints(n.Status.Taints)
