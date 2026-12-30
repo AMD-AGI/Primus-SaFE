@@ -515,6 +515,14 @@ func TestSandboxEgressSidecarFollowsAnnotation(t *testing.T) {
 	assert.Equal(t, sidecar["image"], inits[0].(map[string]interface{})["image"])
 	assert.DeepEqual(t, sidecar["command"], []interface{}{"sh", "-c", egressSidecarScript})
 	assert.Assert(t, strings.HasSuffix(egressSidecarScript, "\nexec /envd --egress-sidecar"))
+	assert.DeepEqual(t, sidecar["startupProbe"], map[string]interface{}{
+		"exec": map[string]interface{}{
+			"command": []interface{}{"wget", "-q", "-O", "/dev/null", "http://" + egressSidecarAddr + "/status"},
+		},
+		"periodSeconds":    int64(1),
+		"timeoutSeconds":   int64(5),
+		"failureThreshold": int64(60),
+	})
 	assert.DeepEqual(t, sidecar["volumeMounts"], []interface{}{map[string]interface{}{
 		"name": sessionIdentityVolume, "mountPath": sessionIdentityMount, "readOnly": true,
 	}})
