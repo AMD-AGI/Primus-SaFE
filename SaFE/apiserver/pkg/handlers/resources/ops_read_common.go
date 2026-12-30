@@ -596,6 +596,31 @@ func hideDescribedEnvironment(command, output string) string {
 	return strings.Join(kept, "\n")
 }
 
+// hideCephClusterSpec leaves the Spec of a CephCluster out of what kubectl describe printed. It lists every disk of
+// every storage node, and the Status with the health and its reasons comes after it.
+func hideCephClusterSpec(command, output string) string {
+	if !slices.Contains(strings.Fields(command), "describe") {
+		return output
+	}
+	var kept []string
+	ceph, hidden := false, false
+	for _, line := range strings.Split(output, "\n") {
+		if hidden && (line == "" || line[0] == ' ') {
+			continue
+		}
+		hidden = false
+		if kind, ok := strings.CutPrefix(line, "Kind:"); ok {
+			ceph = strings.TrimSpace(kind) == "CephCluster"
+		}
+		if ceph && strings.HasPrefix(line, "Spec:") {
+			hidden = true
+			line = "Spec:  <not shown>"
+		}
+		kept = append(kept, line)
+	}
+	return strings.Join(kept, "\n")
+}
+
 func validateKubectlLogs(args []string) error {
 	for i := 0; i < len(args); i++ {
 		f := args[i]
