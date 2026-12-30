@@ -98,7 +98,7 @@
         </div>
         <div class="getting-started">
           <span>A short tour of images, training jobs, authoring and secrets.</span>
-          <el-button type="primary" plain size="small" @click="router.push('/userquickstart')">
+          <el-button type="primary" plain size="small" @click="router.push('/userquickstart?tour=1')">
             Start the tour
           </el-button>
         </div>
