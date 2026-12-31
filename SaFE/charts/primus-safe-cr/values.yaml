@@ -17,3 +17,13 @@ global:
   # scripts (install.sh / upgrade.sh) override it from $storage_class; the cluster
   # here has no default StorageClass so a concrete class must be set.
   storage_class: "local-path"
+
+# The built-in FaultRules (files/fault-rules.yaml). Without them, the faults of nodes are made from the ConfigMap
+# primus-safe-fault as before.
+fault_rules:
+  enabled: true
+  # The clusters whose GPUs and NICs the rules watch: those with the data plane, which has the metrics.
+  hardware_clusters:
+    selector:
+      matchLabels:
+        primus-safe.dataplane: "true"

@@ -1,0 +1,178 @@
+#
+# Copyright (C) 2025-2026, Advanced Micro Devices, Inc. All rights reserved.
+# See LICENSE for license information.
+#
+
+# The built-in FaultRules, installed by templates/fault_rule/fault_rule.yaml. Each has the name and the spec of a rule,
+# without its clusters: a rule with hardware set applies to the clusters .Values.fault_rules.hardware_clusters selects,
+# the others to every cluster. Change them on a cluster with overrides, which an upgrade keeps, not here.
+
+# Ready is not True. The ID is the one from before there were rules, which the failover list names. A virtual node is
+# only recorded.
+- name: node-not-ready
+  spec:
+    description: The node is not ready
+    id: NotReady
+    severity: critical
+    subject: {kind: Node}
+    sources:
+    - name: not-ready
+      nodeCondition: {type: Ready, status: ["False", Unknown]}
+      action: isolate
+    recoverAfter: 0s
+    notification: {owners: true, after: 5m}
+
+# The kubelet evicts pods under these. They come often and pass soon, so nobody is told.
+- name: node-disk-pressure
+  spec:
+    description: The node is short of disk space
+    id: DiskPressure
+    severity: warning
+    subject: {kind: Node}
+    sources:
+    - name: pressure
+      nodeCondition: {type: DiskPressure, status: ["True"]}
+      action: isolate
+    recoverAfter: 0s
+    notification: {silent: true}
+
+- name: node-memory-pressure
+  spec:
+    description: The node is short of memory
+    id: MemoryPressure
+    severity: warning
+    subject: {kind: Node}
+    sources:
+    - name: pressure
+      nodeCondition: {type: MemoryPressure, status: ["True"]}
+      action: isolate
+    recoverAfter: 0s
+    notification: {silent: true}
+
+- name: node-pid-pressure
+  spec:
+    description: The node is short of process IDs
+    id: PIDPressure
+    severity: warning
+    subject: {kind: Node}
+    sources:
+    - name: pressure
+      nodeCondition: {type: PIDPressure, status: ["True"]}
+      action: isolate
+    recoverAfter: 0s
+    notification: {silent: true}
+
+- name: node-network-unavailable
+  spec:
+    description: The network of the node is not set up
+    id: NetworkUnavailable
+    severity: warning
+    subject: {kind: Node}
+    sources:
+    - name: unavailable
+      nodeCondition: {type: NetworkUnavailable, status: ["True"]}
+      action: isolate
+    recoverAfter: 0s
+    notification: {silent: true}
+
+# An error whose bad data no program has read is only recorded; another within a day isolates the node.
+- name: gpu-memory-error
+  hardware: true
+  spec:
+    description: A GPU has uncorrectable memory errors
+    severity: critical
+    subject: {kind: Node}
+    sources:
+    - name: deferred
+      metric:
+        expr: >-
+          max by (node) (increase_prometheus(gpu_ecc_deferred_count[15m])) > 0
+          or max by (node) (increase_prometheus(gpu_ecc_dbe_count[15m])) > 0
+    - name: repeated
+      metric:
+        expr: >-
+          max by (node) (increase_prometheus(gpu_ecc_deferred_count[15m])) > 0
+          and on (node) max by (node) (increase_prometheus(gpu_ecc_deferred_count[23h] offset 15m)) > 0
+      action: isolate
+      observe: true
+    recoverAfter: 24h
+    notification: {owners: true}
+
+# Ten minutes leave out a restart of the device plugin.
+- name: gpu-lost
+  hardware: true
+  spec:
+    description: The node has fewer usable GPUs than its flavor
+    severity: critical
+    subject: {kind: Node}
+    sources:
+    - name: missing
+      nodeCondition: {type: GPUMissing, for: 10m}
+      action: isolate
+    - name: check-001
+      nodeCondition: {check: "001"}
+      action: isolate
+    - name: check-004
+      nodeCondition: {check: "004"}
+      action: isolate
+    recoverAfter: 5m
+    notification: {owners: true}
+
+- name: gpu-link-error
+  hardware: true
+  spec:
+    description: A link between GPUs or a PCIe link has errors
+    severity: critical
+    subject: {kind: Node}
+    sources:
+    - name: check-010
+      nodeCondition: {check: "010"}
+    - name: check-308
+      nodeCondition: {check: "308"}
+    - name: check-009
+      nodeCondition: {check: "009"}
+      action: isolate
+      observe: true
+    - name: check-310
+      nodeCondition: {check: "310"}
+      action: isolate
+      observe: true
+    recoverAfter: 24h
+    notification: {owners: true}
+
+# The counter says that a link was down, not that it is, so it does not isolate the node.
+- name: nic-link-down
+  hardware: true
+  spec:
+    description: An RDMA link of the node went down
+    severity: critical
+    subject: {kind: Node}
+    sources:
+    - name: downed
+      metric:
+        expr: max by (node) (increase_prometheus(rdma_port_link_downed[10m])) > 0
+    - name: check-201
+      nodeCondition: {check: "201", for: 10m}
+      action: isolate
+      observe: true
+    - name: check-206
+      nodeCondition: {check: "206", for: 10m}
+      action: isolate
+      observe: true
+    - name: check-210
+      nodeCondition: {check: "210", for: 10m}
+      action: isolate
+      observe: true
+    recoverAfter: 24h
+    notification: {owners: true}
+
+- name: workload-killed-by-platform
+  spec:
+    description: The platform ended the workload
+    severity: warning
+    subject: {kind: Workload}
+    workloads: {scopes: [Train, Ray, Authoring]}
+    sources:
+    - name: platform
+      failureCause: {causes: [node_lost, node_shutdown, evicted, preempted]}
+    notification: {owners: true}
