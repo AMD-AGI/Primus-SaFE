@@ -16,6 +16,7 @@ import (
 	commonklog "github.com/AMD-AIG-AIMA/SAFE/common/pkg/klog"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/notification"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/options"
+	"github.com/AMD-AIG-AIMA/SAFE/resource-manager/pkg/alerting"
 	"github.com/AMD-AIG-AIMA/SAFE/resource-manager/pkg/exporter"
 	"github.com/AMD-AIG-AIMA/SAFE/resource-manager/pkg/informer"
 	"github.com/AMD-AIG-AIMA/SAFE/resource-manager/pkg/ops_job"
@@ -72,6 +73,7 @@ func TestNewServerWithStubs(t *testing.T) {
 		return &ControllerManager{ctx: context.Background(), ctrlManager: dummyMgr}, nil
 	})
 	patches.ApplyFunc(resource.SetupControllers, func(_ context.Context, _ manager.Manager) error { return nil })
+	patches.ApplyFunc(alerting.SetupFaultEngine, func(_ context.Context, _ manager.Manager) error { return nil })
 	patches.ApplyFunc(ops_job.SetupOpsJobs, func(_ context.Context, _ manager.Manager) error { return nil })
 	patches.ApplyFunc(posttraining.SetupPostTrainingController, func(_ context.Context, _ manager.Manager) error { return nil })
 	patches.ApplyFunc(exporter.SetupExporters, func(_ context.Context, _ manager.Manager) error { return nil })
