@@ -51,9 +51,11 @@ type FaultRuleNodeCondition struct {
 type FaultRuleNotification struct {
 	// Channels are the default channels when empty.
 	Channels []string `json:"channels"`
-	Template string   `json:"template"`
-	Owners   bool     `json:"owners"`
-	After    string   `json:"after"`
+	// DefaultChannels, true when left out, is whether the default channels are told then.
+	DefaultChannels *bool  `json:"defaultChannels"`
+	Template        string `json:"template"`
+	Owners          bool   `json:"owners"`
+	After           string `json:"after"`
 	// Silent tells nobody.
 	Silent bool `json:"silent"`
 }

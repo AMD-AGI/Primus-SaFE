@@ -17,6 +17,8 @@ import (
 type FaultNotificationApplyConfiguration struct {
 	// Channels are the NotificationChannels; the default channels when left out.
 	Channels []string `json:"channels,omitempty"`
+	// DefaultChannels is as in AlertRule: false for a rule whose faults only the owners are told of.
+	DefaultChannels *bool `json:"defaultChannels,omitempty"`
 	// Template is the NotificationTemplate used instead of each channel's own, as in AlertRule.
 	Template *string `json:"template,omitempty"`
 	// Owners tells the owners of the affected workloads too.
@@ -40,6 +42,14 @@ func (b *FaultNotificationApplyConfiguration) WithChannels(values ...string) *Fa
 	for i := range values {
 		b.Channels = append(b.Channels, values[i])
 	}
+	return b
+}
+
+// WithDefaultChannels sets the DefaultChannels field in the declarative configuration to the given value
+// and returns the receiver, so that objects can be built by chaining "With" function invocations.
+// If called multiple times, the DefaultChannels field is set to the value of the last call.
+func (b *FaultNotificationApplyConfiguration) WithDefaultChannels(value bool) *FaultNotificationApplyConfiguration {
+	b.DefaultChannels = &value
 	return b
 }
 

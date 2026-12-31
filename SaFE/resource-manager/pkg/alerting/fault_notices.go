@@ -236,7 +236,7 @@ func (d *Dispatcher) gatherChannelNotices(ctx context.Context, r *noticeRound, f
 		return nil
 	}
 	names := n.Channels
-	if len(names) == 0 {
+	if n.UsesDefaultChannels() {
 		names = r.defaults
 	}
 	targets, err := d.channelTargets(ctx, names, n.Template, f.Rule.String)

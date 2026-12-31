@@ -92,6 +92,19 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y btrfs-progs libbtrfs-dev
 
+      # Runs the built-in metric rules over a problem of 48 hours (common/pkg/promql).
+      - name: Install vmalert-tool
+        if: matrix.module == 'common'
+        env:
+          VERSION: v1.122.0
+          SHA256: c744104fb7c5a1ca533e505437c6b86bf8d88e22b84639e6d543631dc0a14d09
+        run: |
+          curl -fsSL --retry 3 -o /tmp/vmutils.tar.gz \
+            "https://github.com/VictoriaMetrics/VictoriaMetrics/releases/download/${VERSION}/vmutils-linux-amd64-${VERSION}.tar.gz"
+          echo "${SHA256}  /tmp/vmutils.tar.gz" | sha256sum -c -
+          tar -xzf /tmp/vmutils.tar.gz -C /tmp vmalert-tool-prod
+          echo "VMALERT_TOOL=/tmp/vmalert-tool-prod" >> "$GITHUB_ENV"
+
       - name: Run Tests with Coverage
         working-directory: SaFE/${{ matrix.module }}
         id: test

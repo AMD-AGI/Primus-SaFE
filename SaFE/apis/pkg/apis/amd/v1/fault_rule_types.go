@@ -207,6 +207,9 @@ type FaultNotification struct {
 	// +optional
 	// +listType=set
 	Channels []string `json:"channels,omitempty"`
+	// DefaultChannels is as in AlertRule: false for a rule whose faults only the owners are told of.
+	// +optional
+	DefaultChannels *bool `json:"defaultChannels,omitempty"`
 	// Template is the NotificationTemplate used instead of each channel's own, as in AlertRule.
 	// +optional
 	Template string `json:"template,omitempty"`
@@ -331,6 +334,11 @@ func (o *FaultRuleOverride) applyTo(spec *FaultRuleSpec) {
 			s.Log.Threshold = *so.Threshold
 		}
 	}
+}
+
+// UsesDefaultChannels reports whether the default channels are told: the rule names none and does not say no.
+func (n *FaultNotification) UsesDefaultChannels() bool {
+	return len(n.Channels) == 0 && (n.DefaultChannels == nil || *n.DefaultChannels)
 }
 
 // SendsTo reports whether the rule names a channel, on some cluster at least.

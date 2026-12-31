@@ -391,7 +391,7 @@ func faultRuleSpecOf(req *view.FaultRuleSpec) (*v1.FaultRuleSpec, []apiutils.Fie
 		spec.Sources = append(spec.Sources, x)
 	}
 	if n := req.Notification; n != nil {
-		spec.Notification = &v1.FaultNotification{Channels: n.Channels, Template: n.Template, Owners: n.Owners, Silent: n.Silent,
+		spec.Notification = &v1.FaultNotification{Channels: n.Channels, DefaultChannels: n.DefaultChannels, Template: n.Template, Owners: n.Owners, Silent: n.Silent,
 			After: p.duration("notification.after", n.After)}
 	}
 	if req.Overrides != nil {
@@ -446,6 +446,7 @@ func faultRuleView(r *v1.FaultRule) view.FaultRuleSpec {
 	out := view.FaultRuleSpec{Name: r.Name, Description: s.Description, Disabled: s.Disabled, Severity: s.Severity, Clusters: s.Clusters, Subject: s.Subject,
 		Workloads: s.Workloads, Sources: []view.FaultRuleSource{}, RecoverAfter: s.RecoverAfter, ID: s.ID, Generation: r.Generation,
 		Notification: &view.FaultRuleNotification{Channels: []string{}}}
+	defaults := s.Notification == nil || s.Notification.DefaultChannels == nil || *s.Notification.DefaultChannels
 	if out.RecoverAfter == "" {
 		out.RecoverAfter = shortDuration(v1.DefaultRecoverAfter)
 	}
@@ -467,6 +468,7 @@ func faultRuleView(r *v1.FaultRule) view.FaultRuleSpec {
 		out.Notification = &view.FaultRuleNotification{Channels: append([]string{}, n.Channels...), Template: n.Template, Owners: n.Owners,
 			After: durationString(n.After), Silent: n.Silent}
 	}
+	out.Notification.DefaultChannels = &defaults
 	overrides := []view.FaultRuleOverride{}
 	for _, o := range s.Overrides {
 		v := view.FaultRuleOverride{Clusters: append([]string{}, o.Clusters...), Disabled: o.Disabled, Severity: o.Severity, RecoverAfter: o.RecoverAfter, Channels: o.Channels}

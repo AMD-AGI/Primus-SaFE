@@ -109,7 +109,7 @@ rules:
     resourceNames: ["primus-safe-rbac-projection", "primus-safe-addon-suite-ownership"]
   # primus-safe-cr (cluster-scoped SaFE resources) and the reads of cd-deploy.sh.
   - apiGroups: ["amd.com"]
-    resources: ["addontemplates", "faultrules", "nodeflavors", "nodetemplates", "resourcetemplates", "roles", "users"]
+    resources: ["addontemplates", "alertrules", "faultrules", "nodeflavors", "nodetemplates", "resourcetemplates", "roles", "users"]
     verbs: ["get", "list", "create", "update", "patch", "delete"]
   - apiGroups: ["amd.com"]
     resources: ["clusters", "workloads"]

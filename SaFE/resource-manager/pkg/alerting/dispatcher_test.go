@@ -823,3 +823,45 @@ func TestTheChannelsOfAnOverride(t *testing.T) {
 	require.NoError(t, d.dispatch(context.Background(), keyOf(a), a, lister(a)))
 	assert.Equal(t, []string{"firing gpu-team"}, destinations(db.deliveries(t)))
 }
+
+// A rule that names no channel goes to the default ones, unless it says no.
+func TestTheDefaultChannelsOfARule(t *testing.T) {
+	main := channel("main", v1.NotificationChannelTeams, nil)
+	main.Labels = map[string]string{v1.NotificationChannelDefaultLabel: "true"}
+	no := false
+	for name, tc := range map[string]struct {
+		notification *v1.AlertNotification
+		want         []string
+	}{
+		"nothing said":  {nil, []string{"firing main"}},
+		"no channel":    {&v1.AlertNotification{Owners: &no}, []string{"firing main"}},
+		"a channel":     {&v1.AlertNotification{Channels: []string{"ops"}}, []string{"firing ops"}},
+		"the rule says": {&v1.AlertNotification{DefaultChannels: &no}, []string{}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := rule("gpu-hang", nil, "")
+			r.Spec.Notification = tc.notification
+			d, db := newDispatcher(t, r, main.DeepCopy(), channel("ops", v1.NotificationChannelTeams, nil))
+			a := alertObj("alert-1", "gpu-hang", v1.AlertStateFiring, nil)
+			require.NoError(t, d.dispatch(context.Background(), keyOf(a), a, lister(a)))
+			assert.ElementsMatch(t, tc.want, destinations(db.deliveries(t)))
+		})
+	}
+}
+
+// While a node has a critical fault, the channels are not told of its other alerts, but of the critical ones.
+func TestAFaultyNodeHoldsBackItsOwnAlerts(t *testing.T) {
+	fault := &v1.Fault{ObjectMeta: metav1.ObjectMeta{Name: "f"}, Spec: v1.FaultSpec{Source: v1.FaultSourceRule, Severity: "critical", Node: &v1.FaultNode{ClusterName: "c1", AdminName: "n1"}}}
+	for severity, want := range map[string]int{"warning": 0, "critical": 1} {
+		for node, n := range map[string]int{"n1": want, "n2": 1} {
+			d, db := newDispatcher(t, fault.DeepCopy(), rule("gpu-reset", []string{"ops"}, ""), channel("ops", v1.NotificationChannelTeams, nil))
+			a := alertObj("alert-1", "gpu-reset", v1.AlertStateFiring, func(s *v1.AlertStatus) {
+				s.Severity = severity
+				s.Subject = v1.AlertSubject{Kind: v1.AlertSubjectNode, Name: node, Node: node}
+				s.Labels = map[string]string{"rule": "gpu-reset", "entity_scope": "node", "node": node}
+			})
+			require.NoError(t, d.dispatch(context.Background(), keyOf(a), a, lister(a)))
+			assert.Len(t, db.deliveries(t), n, "%s on %s", severity, node)
+		}
+	}
+}

@@ -272,10 +272,14 @@ type AlertRuleSubject struct {
 // channel or template as a condition of the rule, not as an error of the whole controller.
 type AlertNotification struct {
 	// Channels are the NotificationChannels the rule's alerts are sent to, besides the workload's owner and the
-	// workspace managers for an alert about a workload.
+	// workspace managers for an alert about a workload; the default channels when left out.
 	// +optional
 	// +listType=set
 	Channels []string `json:"channels,omitempty"`
+	// DefaultChannels is whether the default channels are told when Channels names none: true when left out. A rule for
+	// the owners only says false.
+	// +optional
+	DefaultChannels *bool `json:"defaultChannels,omitempty"`
 	// Template is the NotificationTemplate used instead of each channel's own. Every channel of the rule must be of
 	// the template's channel type.
 	// +optional
@@ -288,6 +292,11 @@ type AlertNotification struct {
 
 // TellsOwners reports whether the owners are told: unless the rule says no.
 func (n *AlertNotification) TellsOwners() bool { return n == nil || n.Owners == nil || *n.Owners }
+
+// UsesDefaultChannels reports whether the default channels are told: the rule names none and does not say no.
+func (n *AlertNotification) UsesDefaultChannels() bool {
+	return n == nil || len(n.Channels) == 0 && (n.DefaultChannels == nil || *n.DefaultChannels)
+}
 
 // SendsTo reports whether the rule names a channel, on some cluster at least.
 func (r *AlertRule) SendsTo(channel string) bool {

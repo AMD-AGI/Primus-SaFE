@@ -84,8 +84,8 @@ type target struct {
 	body        string
 }
 
-// targets are the destinations of an alert: the channels of its rule, or the default channels for an alert that
-// does not come from an AlertRule, each with the rule's template, else the channel's, else the built-in one of its
+// targets are the destinations of an alert: the channels of its rule, or the default channels for a rule that names none
+// and does not say no, and for an alert that does not come from an AlertRule, each with the rule's template, else the channel's, else the built-in one of its
 // type; and, unless the rule says no, for an alert about a SaFE Workload its owner and the managers of its workspace by
 // e-mail, and for one about a workspace its managers. An alert of
 // an AlertRule that was deleted, which carries the rule label the alert controller renders, has no channel: it
@@ -93,11 +93,10 @@ type target struct {
 func (d *Dispatcher) targets(ctx context.Context, alert *v1.Alert, rule *v1.AlertRule) ([]target, error) {
 	var names []string
 	ruleTemplate := ""
-	if rule != nil {
-		if n := rule.Spec.Notification; n != nil {
-			names, ruleTemplate = n.Channels, n.Template
-		}
-	} else if alert.Status.Labels["rule"] == "" {
+	if rule != nil && rule.Spec.Notification != nil {
+		names, ruleTemplate = rule.Spec.Notification.Channels, rule.Spec.Notification.Template
+	}
+	if rule == nil && alert.Status.Labels["rule"] == "" || rule != nil && rule.Spec.Notification.UsesDefaultChannels() {
 		var err error
 		if names, err = d.defaultChannels(ctx); err != nil {
 			return nil, err

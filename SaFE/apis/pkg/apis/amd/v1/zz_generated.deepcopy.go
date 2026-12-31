@@ -502,6 +502,11 @@ func (in *AlertNotification) DeepCopyInto(out *AlertNotification) {
 		*out = make([]string, len(*in))
 		copy(*out, *in)
 	}
+	if in.DefaultChannels != nil {
+		in, out := &in.DefaultChannels, &out.DefaultChannels
+		*out = new(bool)
+		**out = **in
+	}
 	if in.Owners != nil {
 		in, out := &in.Owners, &out.Owners
 		*out = new(bool)
@@ -1425,6 +1430,11 @@ func (in *FaultNotification) DeepCopyInto(out *FaultNotification) {
 		in, out := &in.Channels, &out.Channels
 		*out = make([]string, len(*in))
 		copy(*out, *in)
+	}
+	if in.DefaultChannels != nil {
+		in, out := &in.DefaultChannels, &out.DefaultChannels
+		*out = new(bool)
+		**out = **in
 	}
 	if in.After != nil {
 		in, out := &in.After, &out.After

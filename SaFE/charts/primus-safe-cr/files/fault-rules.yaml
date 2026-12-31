@@ -190,4 +190,5 @@
     sources:
     - name: platform
       failureCause: {causes: [node_lost, node_shutdown, evicted, preempted]}
-    notification: {owners: true}
+    # Only the owner can do something about it.
+    notification: {owners: true, defaultChannels: false}

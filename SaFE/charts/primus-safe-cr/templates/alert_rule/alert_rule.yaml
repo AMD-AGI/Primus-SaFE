@@ -1,0 +1,28 @@
+#
+# Copyright (C) 2025-2026, Advanced Micro Devices, Inc. All rights reserved.
+# See LICENSE for license information.
+#
+
+{{- if .Values.alert_rules.enabled }}
+{{- range .Files.Get "files/alert-rules.yaml" | fromYamlArray }}
+{{- $spec := .spec }}
+{{- if not $.Values.alert_rules.notify }}
+{{- $spec = set (omit .spec "notification") "notification" (dict "defaultChannels" false "owners" false) }}
+{{- end }}
+---
+apiVersion: amd.com/v1
+kind: AlertRule
+metadata:
+  name: {{ .name }}
+  labels:
+    app.kubernetes.io/managed-by: Helm
+    primus-safe.builtin: "true"
+  annotations:
+    meta.helm.sh/release-name: {{ $.Release.Name }}
+    meta.helm.sh/release-namespace: {{ $.Release.Namespace }}
+spec:
+  clusters:
+    {{- toYaml $.Values.alert_rules.clusters | nindent 4 }}
+  {{- toYaml $spec | nindent 2 }}
+{{- end }}
+{{- end }}
