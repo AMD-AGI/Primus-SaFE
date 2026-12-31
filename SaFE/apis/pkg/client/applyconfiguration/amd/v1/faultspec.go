@@ -19,6 +19,8 @@ type FaultSpecApplyConfiguration struct {
 	Message *string `json:"message,omitempty"`
 	// Node information related to the fault
 	Node *FaultNodeApplyConfiguration `json:"node,omitempty"`
+	// Workload is the workload the fault is about, for one the platform ended.
+	Workload *FaultWorkloadApplyConfiguration `json:"workload,omitempty"`
 	// Handling actions for the fault. e.g. reboot,taint
 	Action *string `json:"action,omitempty"`
 	// Whether the fault is auto repaired or not. default true
@@ -67,6 +69,14 @@ func (b *FaultSpecApplyConfiguration) WithMessage(value string) *FaultSpecApplyC
 // If called multiple times, the Node field is set to the value of the last call.
 func (b *FaultSpecApplyConfiguration) WithNode(value *FaultNodeApplyConfiguration) *FaultSpecApplyConfiguration {
 	b.Node = value
+	return b
+}
+
+// WithWorkload sets the Workload field in the declarative configuration to the given value
+// and returns the receiver, so that objects can be built by chaining "With" function invocations.
+// If called multiple times, the Workload field is set to the value of the last call.
+func (b *FaultSpecApplyConfiguration) WithWorkload(value *FaultWorkloadApplyConfiguration) *FaultSpecApplyConfiguration {
+	b.Workload = value
 	return b
 }
 

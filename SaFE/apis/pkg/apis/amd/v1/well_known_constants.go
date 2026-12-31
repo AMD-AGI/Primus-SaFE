@@ -356,8 +356,10 @@ const (
 	// larger spec waits for the dispatcher to admit it.
 	QosRunningResourcesAnnotation = WorkloadPrefix + "qos.running.resources"
 	WorkloadPreemptedAnnotation   = WorkloadPrefix + "preempted"
-	WorkloadKindLabel             = WorkloadPrefix + "kind"
-	WorkloadVersionLabel          = WorkloadPrefix + "version"
+	// WorkloadPlatformFaultAnnotation names the Fault that records that the platform ended the workload.
+	WorkloadPlatformFaultAnnotation = WorkloadPrefix + "platform.fault"
+	WorkloadKindLabel               = WorkloadPrefix + "kind"
+	WorkloadVersionLabel            = WorkloadPrefix + "version"
 	// WorkloadDefaultLabel marks the workload template that a cluster without its own template falls back to.
 	WorkloadDefaultLabel              = WorkloadPrefix + "default"
 	WorkloadDispatchCntLabel          = WorkloadPrefix + "dispatch.count"

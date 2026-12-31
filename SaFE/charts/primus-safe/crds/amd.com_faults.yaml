@@ -98,6 +98,55 @@ spec:
                   StoppedBy is who stopped a Fault of a FaultRule while its signals held, and StoppedAt when. The Fault stays until
                   they are gone, so they do not make another.
                 type: string
+              workload:
+                description: Workload is the workload the fault is about, for one
+                  the platform ended.
+                properties:
+                  cause:
+                    description: FailureCause is why the platform ended a workload.
+                    enum:
+                    - node_lost
+                    - node_shutdown
+                    - evicted
+                    - preempted
+                    type: string
+                  clusterName:
+                    type: string
+                  displayName:
+                    type: string
+                  endedAt:
+                    description: EndedAt is when the pod was ended.
+                    format: date-time
+                    type: string
+                  id:
+                    description: ID is the Workload's name.
+                    type: string
+                  kind:
+                    type: string
+                  nodeName:
+                    description: NodeName is the admin node of the pod the platform
+                      ended.
+                    type: string
+                  owner:
+                    type: string
+                  ownerId:
+                    description: OwnerID is the ID of the User who submitted it, and
+                      Owner the name.
+                    type: string
+                  signal:
+                    description: Signal is the signal of the rule that has the cause.
+                    type: string
+                  uid:
+                    type: string
+                  workspace:
+                    type: string
+                required:
+                - cause
+                - clusterName
+                - endedAt
+                - id
+                - signal
+                type: object
             required:
             - monitorId
             type: object

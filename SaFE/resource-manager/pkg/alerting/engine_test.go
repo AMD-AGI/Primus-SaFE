@@ -609,3 +609,19 @@ func TestNodeConditionsChanged(t *testing.T) {
 	setCondition(b, "Ready", corev1.ConditionUnknown, t0)
 	assert.True(t, nodeConditionsChanged(a, b))
 }
+
+// The Fault of a workload the platform ended is a record: it ends in the next round, with the cause as its signal.
+func TestTheFaultOfAWorkloadIsARecord(t *testing.T) {
+	ended := metav1.NewTime(t0)
+	e := newEngineTest(t, readyNode("n01"), &v1.Fault{ObjectMeta: metav1.ObjectMeta{Name: "w-killed", UID: "u1", Finalizers: []string{v1.FaultFinalizer}},
+		Spec: v1.FaultSpec{MonitorId: "killed", Source: v1.FaultSourceRule, Rule: "killed",
+			Workload: &v1.FaultWorkload{ClusterName: "c1", ID: "w", Signal: "platform", Cause: v1.FailurePreempted, EndedAt: ended}}})
+	e.after(time.Minute)
+	f := e.faults()["w-killed"]
+	assert.False(t, f.DeletionTimestamp.IsZero())
+	assert.Equal(t, v1.FaultEndWorkloadEnded, f.Status.EndReason)
+	require.Len(t, f.Status.Signals, 1)
+	assert.Equal(t, "platform/failureCause/preempted", f.Status.Signals[0].Source+"/"+f.Status.Signals[0].Kind+"/"+f.Status.Signals[0].Message)
+	assert.False(t, f.Status.Signals[0].Active)
+	e.after(time.Minute)
+}

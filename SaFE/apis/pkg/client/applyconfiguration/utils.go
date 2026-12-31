@@ -126,6 +126,8 @@ func ForKind(kind schema.GroupVersionKind) interface{} {
 		return &amdv1.FaultSpecApplyConfiguration{}
 	case v1.SchemeGroupVersion.WithKind("FaultStatus"):
 		return &amdv1.FaultStatusApplyConfiguration{}
+	case v1.SchemeGroupVersion.WithKind("FaultWorkload"):
+		return &amdv1.FaultWorkloadApplyConfiguration{}
 	case v1.SchemeGroupVersion.WithKind("GpuChip"):
 		return &amdv1.GpuChipApplyConfiguration{}
 	case v1.SchemeGroupVersion.WithKind("GPUUtilization"):
