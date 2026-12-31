@@ -364,7 +364,7 @@ func (m *Module) stale(r *record) bool {
 	return r.Source != SourceLog && r.ResolvedAt != nil && r.ResolvedAt.Sub(r.LastSeen) > m.cfg.StaleAfter
 }
 
-// subject is what an alert is about: its workload, else its node, else the cluster. A workload is
+// subject is what an alert is about: its workload, else its node, else its workspace, else the cluster. A workload is
 // named as the workload table knows it, by its SaFE identity for a SaFE Workload.
 func subject(r *record, workloads map[string]workloadRef) amdv1.AlertSubject {
 	switch {
@@ -386,6 +386,8 @@ func subject(r *record, workloads map[string]workloadRef) amdv1.AlertSubject {
 		return s
 	case r.NodeName != "":
 		return amdv1.AlertSubject{Kind: amdv1.AlertSubjectNode, Name: r.NodeName, Node: r.NodeName}
+	case r.Labels["workspace"] != "":
+		return amdv1.AlertSubject{Kind: amdv1.AlertSubjectWorkspace, Name: r.Labels["workspace"]}
 	default:
 		return amdv1.AlertSubject{Kind: amdv1.AlertSubjectCluster}
 	}

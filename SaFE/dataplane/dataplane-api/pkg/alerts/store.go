@@ -306,6 +306,17 @@ func (s *store) workloads(ctx context.Context, uids []string) (map[string]worklo
 	return out, rows.Err()
 }
 
+// safeWorkload returns the uid of the workload SaFE knows as id, "" when it is not known.
+func (s *store) safeWorkload(ctx context.Context, id string) (string, error) {
+	var uid string
+	err := s.db.QueryRowContext(ctx, `SELECT w.uid FROM workload w WHERE w.name = $1 AND `+workloadsql.IsSaFE+`
+		ORDER BY w.deleted_at IS NULL DESC, w.created_at DESC LIMIT 1`, id).Scan(&uid)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	return uid, err
+}
+
 // podWorkload returns the uid of the top workload of a pod, by its uid or else its namespace and
 // name; "" when it is not known.
 func (s *store) podWorkload(ctx context.Context, podUID, namespace, pod string) (string, error) {

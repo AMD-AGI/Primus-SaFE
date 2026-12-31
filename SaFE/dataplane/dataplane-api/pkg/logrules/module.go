@@ -5,7 +5,8 @@
 
 // Package logrules runs the log rules the alert controller renders into the ConfigMap
 // dataplane-log-rules: an event rule counts the Kubernetes events of container_event, per pod, and a
-// container rule the container log lines telemetry-gateway forwards, per workload and node. A group
+// container rule the container log lines telemetry-gateway forwards, per workload and node, and a kernel
+// rule the kernel log lines it forwards, per node. A group
 // matched at least threshold times within the window fires an alert into the alerts module, at every
 // evaluation while it does; once it stops, the alert resolves as a stale one. alert_events keeps the
 // alert firing across restarts, so a restart sends nothing again.
@@ -210,9 +211,16 @@ func (m *Module) reload(ctx context.Context) {
 		}
 	}
 	m.metrics.templateErrors.Set(float64(templateErrors))
-	klog.Infof("[logrules] %d event rules and %d container rules", len(set.events), len(set.lines))
+	kernel := 0
+	for _, r := range set.lines {
+		if r.source == amdv1.LogRuleKernel {
+			kernel++
+		}
+	}
+	klog.Infof("[logrules] %d event, %d container and %d kernel rules", len(set.events), len(set.lines)-kernel, kernel)
 	m.metrics.rules.WithLabelValues(string(amdv1.LogRuleEvent)).Set(float64(len(set.events)))
-	m.metrics.rules.WithLabelValues(string(amdv1.LogRuleContainer)).Set(float64(len(set.lines)))
+	m.metrics.rules.WithLabelValues(string(amdv1.LogRuleContainer)).Set(float64(len(set.lines) - kernel))
+	m.metrics.rules.WithLabelValues(string(amdv1.LogRuleKernel)).Set(float64(kernel))
 	m.metrics.invalidRules.Set(float64(len(set.invalid)))
 	m.rules.Store(set)
 }
@@ -232,7 +240,7 @@ func (m *Module) evaluate(ctx context.Context) {
 	for _, r := range set.lines {
 		if err := m.evaluateLines(ctx, r, now); err != nil {
 			failed = true
-			m.metrics.evaluationErrors.WithLabelValues(string(amdv1.LogRuleContainer)).Inc()
+			m.metrics.evaluationErrors.WithLabelValues(string(r.source)).Inc()
 			klog.Warningf("[logrules] evaluate %s: %v", r.name, err)
 		}
 	}
@@ -285,7 +293,7 @@ type metrics struct {
 func newMetrics(reg prometheus.Registerer) *metrics {
 	m := &metrics{
 		rules: prometheus.NewGaugeVec(prometheus.GaugeOpts{
-			Name: "dataplane_log_rules", Help: "Log rules loaded, by source: event or container.",
+			Name: "dataplane_log_rules", Help: "Log rules loaded, by source: event, container or kernel.",
 		}, []string{"source"}),
 		invalidRules: prometheus.NewGauge(prometheus.GaugeOpts{
 			Name: "dataplane_log_rules_invalid", Help: "Keys of the log rules ConfigMap that hold no rule this replica can run.",
@@ -294,10 +302,10 @@ func newMetrics(reg prometheus.Registerer) *metrics {
 			Name: "dataplane_log_rules_reload_errors_total", Help: "Reads of the log rules ConfigMap that failed.",
 		}),
 		lines: prometheus.NewCounter(prometheus.CounterOpts{
-			Name: "dataplane_log_rule_lines_total", Help: "Container log lines received for the container rules.",
+			Name: "dataplane_log_rule_lines_total", Help: "Container and kernel log lines received for the rules.",
 		}),
 		matches: prometheus.NewCounterVec(prometheus.CounterOpts{
-			Name: "dataplane_log_rule_matches_total", Help: "Container log lines that matched, by rule.",
+			Name: "dataplane_log_rule_matches_total", Help: "Container and kernel log lines that matched, by rule.",
 		}, []string{"rule"}),
 		droppedGroups: prometheus.NewCounter(prometheus.CounterOpts{
 			Name: "dataplane_log_rule_dropped_lines_total", Help: "Matching lines not counted: more groups than max_groups between two flushes.",

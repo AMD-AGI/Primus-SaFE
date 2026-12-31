@@ -255,3 +255,23 @@ func TestNewRejectsABadConfig(t *testing.T) {
 		t.Error("an empty config was accepted")
 	}
 }
+
+// A rule reads the lines of its source only: a kernel rule the kernel's, by node, a container rule the containers'.
+func TestKernelRules(t *testing.T) {
+	kernel := rendered("poison", func(r *amdv1.RenderedLogRule) {
+		r.Source, r.TargetField, r.Pattern, r.Threshold = amdv1.LogRuleKernel, "", "poison", 1
+	})
+	m, _, _ := newTestModule(t, testConfig(), nil, rulesConfigMap("1", map[string]string{"poison": kernel, "container": containerRule("container", "poison", 1)}))
+	m.reload(context.Background())
+	equal(t, testutil.ToFloat64(m.metrics.rules.WithLabelValues("kernel")), 1.0, "kernel rules")
+	equal(t, testutil.ToFloat64(m.metrics.rules.WithLabelValues("container")), 1.0, "container rules")
+	rec := httptest.NewRecorder()
+	m.HandleLines(rec, linesRequest(`{"logs": [{"kind": "kernel", "node_name": "n1", "message": "poison is consumed"},
+		{"workload_uid": "w-1", "node_name": "n1", "message": "poison pill"}]}`))
+	equal(t, strings.TrimSpace(rec.Body.String()), `{"accepted":2,"rules":2}`, "body")
+	groups := map[string]map[string]string{}
+	for k, g := range m.pending {
+		groups[strings.Split(k.rule, "@")[0]] = g.labels
+	}
+	equal(t, groups, map[string]map[string]string{"poison": {"node": "n1"}, "container": {"node": "n1", "workload": "w-1"}}, "groups")
+}

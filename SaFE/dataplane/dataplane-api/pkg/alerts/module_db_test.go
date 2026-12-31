@@ -696,3 +696,22 @@ func TestCurrentReturnsOnlyTheRowsASweepKeeps(t *testing.T) {
 	}
 	equal(t, names, []string{OverflowAlert, "Severe", "Early"}, "rows")
 }
+
+// An alert of the workload series names its workload by the SaFE id, and one that counts a workspace's workloads the
+// workspace.
+func TestAlertsByWorkloadIDAndWorkspace(t *testing.T) {
+	m, amd, db := startedModule(t, testConfig())
+	exec(t, db, `INSERT INTO workload (uid, name, namespace, kind, infra_type, origin) VALUES ('safe-uid', 'train-abc', 'team-a', 'PyTorchJob', 'kubernetes', 'primus-safe')`)
+	body := `[{"labels": {"alertname": "train-gpu-stalled", "severity": "warning", "workload_id": "train-abc", "workspace": "team-a"}},
+		{"labels": {"alertname": "unknown", "severity": "warning", "workload_id": "nobody", "workspace": "team-a"}},
+		{"labels": {"alertname": "sandbox-start-slow", "severity": "critical", "workspace": "team-a"}}]`
+	if rec := post(t, m.Handler(), "/api/v2/alerts", body); rec.Code != http.StatusOK {
+		t.Fatalf("status %d, body %s", rec.Code, rec.Body.String())
+	}
+	drain(t, m)
+	got := objects(t, amd)
+	s := got["train-gpu-stalled"].Status.Subject
+	equal(t, []string{s.Kind, s.ID, s.SafeUID}, []string{"Workload", "train-abc", "safe-uid"}, "by the SaFE id")
+	equal(t, got["sandbox-start-slow"].Status.Subject, amdv1.AlertSubject{Kind: "Workspace", Name: "team-a"}, "of a workspace")
+	equal(t, got["unknown"].Status.Subject.Kind, "Workspace", "a workload the table does not have")
+}

@@ -33,13 +33,15 @@ const (
 	AlertSubjectNode     = GPUUtilizationSubjectNode
 	AlertSubjectWorkload = GPUUtilizationSubjectWorkload
 	AlertSubjectCluster  = "Cluster"
+	// AlertSubjectWorkspace is that of an alert that counts the workloads of a workspace.
+	AlertSubjectWorkspace = "Workspace"
 )
 
-// AlertSubject is what an alert is about: a node, a workload, or the cluster when the alert names neither.
+// AlertSubject is what an alert is about: a node, a workload, a workspace, or the cluster when the alert names none.
 type AlertSubject struct {
-	// Kind is Node, Workload or Cluster.
+	// Kind is Node, Workload, Workspace or Cluster.
 	Kind string `json:"kind"`
-	// Name is the node's name, or the workload's: the SaFE Workload's name, which is its ID, or the name
+	// Name is the node's or the workspace's name, or the workload's: the SaFE Workload's name, which is its ID, or the name
 	// on the cluster of a workload SaFE did not submit.
 	// +optional
 	Name string `json:"name,omitempty"`

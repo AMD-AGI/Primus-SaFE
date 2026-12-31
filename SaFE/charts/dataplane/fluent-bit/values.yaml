@@ -39,6 +39,9 @@ telemetryGateway:
   uri: "/api/v1/logs"
   retryLimit: 2
   connectTimeoutSeconds: 2
+  # Whether the kernel's lines are sent too, which the log rules with the source kernel read. The gateway leaves out
+  # those older than ten minutes, as those of a node that is read for the first time.
+  kernelLogs: true
 
 # fluent-bit pod resources. Busy control-plane nodes tail many container log
 # files; 256Mi then 512Mi were both too tight and got OOMKilled (100+ restarts

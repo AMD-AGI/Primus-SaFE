@@ -167,6 +167,7 @@ spec:
                     enum:
                     - event
                     - container
+                    - kernel
                     type: string
                   targetField:
                     description: TargetField is one of LogRuleFields for the source;

@@ -71,6 +71,25 @@ type LogEntry struct {
 	// platform's own view and falls back to these when it has none.
 	ReportedUID   string `json:"workload_uid,omitempty"`
 	ReportedJobID string `json:"job_id,omitempty"`
+
+	// Transport and Hostname are journald's, on the kernel's lines, which Fluent-bit reads from the
+	// journal: the text is in MESSAGE, which decodes into Message.
+	Transport string `json:"_TRANSPORT,omitempty"`
+	Hostname  string `json:"_HOSTNAME,omitempty"`
+}
+
+// kernelTransport is the _TRANSPORT of a line of the kernel.
+const kernelTransport = "kernel"
+
+// maxKernelAge is how old a kernel line may be. A node that Fluent-bit reads for the first time sends its
+// whole journal, weeks of it, and an error of last week is not one of now.
+const maxKernelAge = 10 * time.Minute
+
+func (e *LogEntry) isKernel() bool { return e.Transport == kernelTransport }
+
+// tooOld reports whether a line is a kernel line from before maxKernelAge.
+func (e *LogEntry) tooOld(now time.Time) bool {
+	return e.isKernel() && e.Date > 0 && now.Sub(time.UnixMilli(int64(e.Date*1000))) > maxKernelAge
 }
 
 // path returns whichever of the two path spellings the sender filled in.
@@ -248,13 +267,14 @@ func (h *Handler) enqueue(entries []LogEntry) bool {
 }
 
 func (h *Handler) process(ctx context.Context, entries []LogEntry) {
+	now := time.Now()
 	enriched := make([]EnrichedLogEntry, 0, len(entries))
 	for i := range entries {
 		entry := entries[i]
 		if entry.Log != "" && entry.Message == "" {
 			entry.Message = entry.Log
 		}
-		if entry.Message == "" {
+		if entry.Message == "" || entry.tooOld(now) {
 			continue
 		}
 		enriched = append(enriched, h.enrichLogEntry(&entry))
@@ -273,6 +293,8 @@ func (h *Handler) process(ctx context.Context, entries []LogEntry) {
 
 // ruleLine is a line as dataplane-api's container log rules take it.
 type ruleLine struct {
+	// Kind is kernel for a line of the kernel, and empty for a container's.
+	Kind          string `json:"kind,omitempty"`
 	WorkloadUID   string `json:"workload_uid,omitempty"`
 	NodeName      string `json:"node_name,omitempty"`
 	Namespace     string `json:"namespace,omitempty"`
@@ -300,6 +322,9 @@ func (h *Handler) queueRuleLines(entries []EnrichedLogEntry) {
 		for i := range chunk {
 			e := &chunk[i]
 			l := ruleLine{WorkloadUID: e.WorkloadUID, NodeName: e.NodeName, Message: e.Message}
+			if e.isKernel() {
+				l.Kind = kernelTransport
+			}
 			if k := e.Kubernetes; k != nil {
 				l.Namespace, l.PodName, l.ContainerName = k.NamespaceName, k.PodName, k.ContainerName
 			}
@@ -465,6 +490,12 @@ func (h *Handler) HandleStats(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handler) enrichLogEntry(entry *LogEntry) EnrichedLogEntry {
 	e := EnrichedLogEntry{LogEntry: *entry}
+
+	// A line of the kernel is about its node.
+	if entry.isKernel() {
+		e.NodeName = entry.Hostname
+		return e
+	}
 
 	// K8s mode: lookup by pod name
 	if entry.Kubernetes != nil && entry.Kubernetes.PodName != "" {

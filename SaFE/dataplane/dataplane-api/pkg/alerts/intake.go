@@ -415,13 +415,16 @@ func (m *Module) record(ctx context.Context, ev *Event) (bool, error) {
 	return f.isNew, nil
 }
 
-// backfillWorkload gives an alert that names a pod and no workload the pod's top workload, so it is
-// about the workload. A pod not in the workload tables yet leaves it about the node; a failed query is
+// backfillWorkload gives an alert that names a workload by its SaFE id (workload_id, as the workload series
+// do), or a pod and no workload, the uid of the workload, so it is about the workload. A pod not in the workload tables yet leaves it about the node; a failed query is
 // an error, so the report is answered 503 and sent again rather than recorded under another
 // fingerprint.
 func (m *Module) backfillWorkload(ctx context.Context, ev *Event) error {
 	if ev.WorkloadID != "" || ev.Labels == nil || ev.Labels[labelWorkload] != "" {
 		return nil
+	}
+	if id := ev.Labels["workload_id"]; id != "" {
+		return m.workloadOfID(ctx, ev, id)
 	}
 	podUID, pod, ns := ev.Labels["pod_uid"], ev.Labels["pod"], ev.Labels["namespace"]
 	if podUID == "" && (pod == "" || ns == "") {
@@ -442,6 +445,24 @@ func (m *Module) backfillWorkload(ctx context.Context, ev *Event) error {
 	if uid != "" {
 		ev.WorkloadID = uid
 	}
+	return nil
+}
+
+// workloadOfID gives an alert the workload SaFE knows as id; one not in the workload table yet leaves it without.
+func (m *Module) workloadOfID(ctx context.Context, ev *Event, id string) error {
+	if len(id) > maxObjectNameLen {
+		return fmt.Errorf("%w: workload_id is longer than %d bytes", errRejected, maxObjectNameLen)
+	}
+	// No pod has a key without separators.
+	uid, ok := m.cachedPodWorkload(id)
+	if !ok {
+		var err error
+		if uid, err = m.store.safeWorkload(ctx, id); err != nil {
+			return fmt.Errorf("find the workload %q: %w", id, err)
+		}
+		m.cachePodWorkload(id, uid)
+	}
+	ev.WorkloadID = uid
 	return nil
 }
 
