@@ -234,6 +234,10 @@ func faultMapper(obj *unstructured.Unstructured) *dbclient.Fault {
 			result.SubjectName = dbutils.NullString(fault.Spec.Node.AdminName)
 		}
 	}
+	if w := fault.Spec.Workload; w != nil {
+		result.SubjectKind = dbutils.NullString(string(v1.FaultSubjectWorkload))
+		result.SubjectName = dbutils.NullString(w.ID)
+	}
 	return result
 }
 

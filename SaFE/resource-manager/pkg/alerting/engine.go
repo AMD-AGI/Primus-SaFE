@@ -190,6 +190,11 @@ func (e *FaultEngine) round(ctx context.Context) error {
 		}
 	}
 	var errs []error
+	for i := range faults.Items {
+		if err := e.recordWorkload(ctx, &faults.Items[i]); err != nil {
+			errs = append(errs, fmt.Errorf("fault %s: %w", faults.Items[i].Name, err))
+		}
+	}
 	withoutSubject := map[string]int32{}
 	for i := range clusters.Items {
 		c := &clusters.Items[i]
@@ -212,6 +217,22 @@ func (e *FaultEngine) round(ctx context.Context) error {
 		}
 	}
 	return errors.Join(errs...)
+}
+
+// recordWorkload ends the Fault of a workload the platform ended, which the job-manager made: it is a record from the
+// start.
+func (e *FaultEngine) recordWorkload(ctx context.Context, f *v1.Fault) error {
+	w := f.Spec.Workload
+	if w == nil || !f.IsFromRule() || !f.DeletionTimestamp.IsZero() {
+		return nil
+	}
+	status := f.Status.DeepCopy()
+	status.EndReason = v1.FaultEndWorkloadEnded
+	status.Signals = []v1.FaultSignal{{Source: w.Signal, Kind: v1.FaultSignalFailureCause, StartsAt: w.EndedAt, EndsAt: &w.EndedAt, Message: string(w.Cause)}}
+	if err := e.saveStatus(ctx, f, status); err != nil {
+		return client.IgnoreNotFound(err)
+	}
+	return client.IgnoreNotFound(e.client.Delete(ctx, f))
 }
 
 // signalAlerts are the alerts of the FaultRules on a cluster, by rule, signal and node. seen is false while the alerts

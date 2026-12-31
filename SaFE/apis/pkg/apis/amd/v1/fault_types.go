@@ -26,6 +26,35 @@ type FaultNode struct {
 	AdminName string `json:"adminName"`
 }
 
+// FaultWorkload is a workload the platform ended. The Fault keeps what is told of it, since the workload may be gone by
+// then.
+type FaultWorkload struct {
+	ClusterName string `json:"clusterName"`
+	// ID is the Workload's name.
+	ID string `json:"id"`
+	// +optional
+	UID string `json:"uid,omitempty"`
+	// +optional
+	DisplayName string `json:"displayName,omitempty"`
+	// +optional
+	Kind string `json:"kind,omitempty"`
+	// +optional
+	Workspace string `json:"workspace,omitempty"`
+	// OwnerID is the ID of the User who submitted it, and Owner the name.
+	// +optional
+	OwnerID string `json:"ownerId,omitempty"`
+	// +optional
+	Owner string `json:"owner,omitempty"`
+	// Signal is the signal of the rule that has the cause.
+	Signal string       `json:"signal"`
+	Cause  FailureCause `json:"cause"`
+	// NodeName is the admin node of the pod the platform ended.
+	// +optional
+	NodeName string `json:"nodeName,omitempty"`
+	// EndedAt is when the pod was ended.
+	EndedAt metav1.Time `json:"endedAt"`
+}
+
 // FaultSourceRule is the Source of a Fault the signals of a FaultRule make.
 const FaultSourceRule = "rule"
 
@@ -52,6 +81,8 @@ const (
 	FaultEndRecovered    = "Recovered"
 	FaultEndStopped      = "Stopped"
 	FaultEndRuleDisabled = "RuleDisabled"
+	// FaultEndWorkloadEnded: the workload had ended already, and the fault is its record.
+	FaultEndWorkloadEnded = "WorkloadEnded"
 )
 
 // The kinds of signal, named after the fields of FaultSource.
@@ -69,6 +100,9 @@ type FaultSpec struct {
 	Message string `json:"message,omitempty"`
 	// Node information related to the fault
 	Node *FaultNode `json:"node,omitempty"`
+	// Workload is the workload the fault is about, for one the platform ended.
+	// +optional
+	Workload *FaultWorkload `json:"workload,omitempty"`
 	// Handling actions for the fault. e.g. reboot,taint
 	Action string `json:"action,omitempty"`
 	// Whether the fault is auto repaired or not. default true

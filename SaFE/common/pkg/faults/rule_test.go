@@ -45,3 +45,12 @@ func TestDetail(t *testing.T) {
 	assert.Equal(t, Detail{}, DecodeDetail(""))
 	assert.Equal(t, Detail{}, DecodeDetail(`{"signals": "x"`))
 }
+
+func TestMatchesWorkload(t *testing.T) {
+	assert.True(t, MatchesWorkload(nil, "Deployment"))
+	assert.True(t, MatchesWorkload(&v1.RuleWorkloads{}, "Deployment"))
+	w := &v1.RuleWorkloads{Scopes: []v1.WorkspaceScope{v1.TrainScope}, Kinds: []string{"Authoring"}}
+	for kind, want := range map[string]bool{"PyTorchJob": true, "Job": true, "Authoring": true, "RayJob": false, "Deployment": false, "": false} {
+		assert.Equal(t, want, MatchesWorkload(w, kind), kind)
+	}
+}
