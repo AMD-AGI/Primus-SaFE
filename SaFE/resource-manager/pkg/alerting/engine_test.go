@@ -27,6 +27,7 @@ import (
 	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
 	"github.com/AMD-AIG-AIMA/SAFE/apis/pkg/client/clientset/versioned"
 	amdlisters "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/client/listers/amd/v1"
+	commonfaults "github.com/AMD-AIG-AIMA/SAFE/common/pkg/faults"
 )
 
 // engineTest is an engine over cluster c1, whose nodes, alerts and clock a test sets.
@@ -450,7 +451,7 @@ func TestTheLimit(t *testing.T) {
 
 // The taint of a Fault that lost its action does not keep its place, and a cluster of few nodes may have one isolated.
 func TestAReleasedNodeMakesRoomAtOnce(t *testing.T) {
-	assert.Equal(t, []int{1, 1, 2, 3}, []int{isolationLimit(1), isolationLimit(9), isolationLimit(14), isolationLimit(15)})
+	assert.Equal(t, []int{1, 1, 2, 3}, []int{commonfaults.IsolationLimit(1), commonfaults.IsolationLimit(9), commonfaults.IsolationLimit(14), commonfaults.IsolationLimit(15)})
 	e := newEngineTest(t, append(readyNodes(3), faultRule("a", v1.AlertSeverityCritical, "0s", isolates(metricSignal("m"))),
 		faultRule("b", v1.AlertSeverityCritical, "0s", isolates(metricSignal("m"))))...)
 	e.alert("alert-01", "a", "m", "n01", v1.AlertStateFiring)

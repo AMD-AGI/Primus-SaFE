@@ -824,7 +824,7 @@ func (h *Handler) patchNode(c *gin.Context) (interface{}, error) {
 	}
 
 	if err = backoff.ConflictRetry(func() error {
-		shouldUpdate, innerErr := h.applyNodePatch(ctx, node, req)
+		shouldUpdate, innerErr := h.applyNodePatch(ctx, node, req, c.GetString(common.UserName))
 		if innerErr != nil || !shouldUpdate {
 			return innerErr
 		}
@@ -1222,7 +1222,7 @@ func parseListNodeQuery(c *gin.Context) (*view.ListNodeRequest, error) {
 
 // applyNodePatch applies updates to a node based on the patch request.
 // Handles label updates, taint modifications, flavor/template changes, and port updates.
-func (h *Handler) applyNodePatch(ctx context.Context, node *v1.Node, req *view.PatchNodeRequest) (bool, error) {
+func (h *Handler) applyNodePatch(ctx context.Context, node *v1.Node, req *view.PatchNodeRequest, user string) (bool, error) {
 	shouldUpdate := false
 	nodesLabelAction := generateNodeLabelAction(node, req)
 	if len(nodesLabelAction) > 0 {
@@ -1233,7 +1233,7 @@ func (h *Handler) applyNodePatch(ctx context.Context, node *v1.Node, req *view.P
 			key := t.Key
 			(*req.Taints)[i].Key = commonfaults.GenerateTaintKey(key)
 		}
-		if err := h.deleteRelatedFaults(ctx, node, *req.Taints); err != nil {
+		if err := h.deleteRelatedFaults(ctx, node, *req.Taints, user); err != nil {
 			return false, err
 		}
 		if !commonfaults.IsTaintsEqualIgnoreOrder(*req.Taints, node.Spec.Taints) {
@@ -1275,8 +1275,9 @@ func (h *Handler) applyNodePatch(ctx context.Context, node *v1.Node, req *view.P
 }
 
 // deleteRelatedFaults removes fault resources associated with removed taints.
-// Ensures that faults corresponding to removed taints are cleaned up.
-func (h *Handler) deleteRelatedFaults(ctx context.Context, node *v1.Node, newTaints []corev1.Taint) error {
+// Ensures that faults corresponding to removed taints are cleaned up. A fault of a FaultRule is stopped by the user, as
+// from the faults page: deleted, it would be made again.
+func (h *Handler) deleteRelatedFaults(ctx context.Context, node *v1.Node, newTaints []corev1.Taint, user string) error {
 	if node.GetSpecCluster() == "" {
 		return nil
 	}
@@ -1298,7 +1299,7 @@ func (h *Handler) deleteRelatedFaults(ctx context.Context, node *v1.Node, newTai
 			return err
 		}
 		if fault.GetDeletionTimestamp().IsZero() {
-			if err = h.Delete(ctx, fault); err != nil {
+			if err = h.endFault(ctx, fault, user); err != nil {
 				return err
 			}
 		}

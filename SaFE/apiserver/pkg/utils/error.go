@@ -23,9 +23,17 @@ type PrimusApiError struct {
 	ErrorMessage string `json:"errorMessage"`
 	// References lists the objects that keep a delete from going through, with 409.
 	References []string `json:"references,omitempty"`
+	// Errors names the fields of a request that are wrong, with 400.
+	Errors []FieldError `json:"errors,omitempty"`
 	// Store names the data-plane store that could not answer, with 503; RetryAfter, in seconds, comes with 429.
 	Store      string `json:"store,omitempty"`
 	RetryAfter int    `json:"retryAfter,omitempty"`
+}
+
+// FieldError is what is wrong with a field of a request, by its place in the body; empty when it is of no one field.
+type FieldError struct {
+	Field   string `json:"field"`
+	Message string `json:"message"`
 }
 
 // Error returns the error message string.

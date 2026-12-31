@@ -64,6 +64,8 @@ func InitCustomRouters(e *gin.Engine, h *Handler) {
 			faults.POST(fmt.Sprintf("/:%s/stop", common.Name), middleware.Audit("fault", "stop"), h.StopFault)
 			faults.DELETE(fmt.Sprintf("/:%s", common.Name), middleware.Audit("fault"), h.DeleteFault)
 			faults.GET("", h.ListFault)
+			faults.GET("/summary", h.SummarizeFault)
+			faults.GET(fmt.Sprintf("/:%s", common.Name), h.GetFault)
 		}
 
 		// ==================== Node Templates ====================
@@ -296,6 +298,17 @@ func InitCustomRouters(e *gin.Engine, h *Handler) {
 			alertRules.POST("/validate", h.ValidateAlertRule)
 			alertRules.PUT(byName, middleware.Audit("alertrule", "update"), h.UpdateAlertRule)
 			alertRules.DELETE(byName, middleware.Audit("alertrule", "delete"), h.DeleteAlertRule)
+		}
+		faultRules := authGroup.Group("/fault-rules")
+		{
+			faultRules.GET("", h.ListFaultRule)
+			faultRules.GET("/options", h.GetFaultRuleOptions)
+			faultRules.GET(byName, h.GetFaultRule)
+			faultRules.POST("", middleware.Audit("faultrule", "create"), h.CreateFaultRule)
+			faultRules.POST("/validate", h.ValidateFaultRule)
+			faultRules.PUT(byName, middleware.Audit("faultrule", "update"), h.UpdateFaultRule)
+			faultRules.PUT(byName+"/overrides", middleware.Audit("faultrule", "override"), h.UpdateFaultRuleOverrides)
+			faultRules.DELETE(byName, middleware.Audit("faultrule", "delete"), h.DeleteFaultRule)
 		}
 		alertSilences := authGroup.Group("/alert-silences")
 		{

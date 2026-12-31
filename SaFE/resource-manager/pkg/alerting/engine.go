@@ -371,7 +371,7 @@ func (e *FaultEngine) judge(rule *v1.FaultRule, spec *v1.FaultRuleSpec, node *v1
 	for i := range spec.Sources {
 		s := &spec.Sources[i]
 		// Only that it is not ready is recorded of a virtual node, which failover starts from.
-		if isVirtual(node) && (s.NodeCondition == nil || s.NodeCondition.Type != string(corev1.NodeReady)) {
+		if commonfaults.IsVirtual(node) && (s.NodeCondition == nil || s.NodeCondition.Type != string(corev1.NodeReady)) {
 			continue
 		}
 		prev := signalOf(o.status, s.Name)
@@ -409,10 +409,10 @@ func (e *FaultEngine) judge(rule *v1.FaultRule, spec *v1.FaultRuleSpec, node *v1
 
 // save writes a Fault: a new one, what changed of another, or its end.
 func (e *FaultEngine) save(ctx context.Context, cluster string, o *openFault, now metav1.Time) error {
-	wasIsolated := hasTaint(o.fault.Spec.Action)
+	wasIsolated := commonfaults.HasTaintAction(o.fault.Spec.Action)
 	if o.end != "" {
 		o.status.EndReason = o.end
-		if wasIsolated {
+		if wasIsolated || o.status.IsolatedAt != nil && o.status.ReleasedAt == nil {
 			o.status.ReleasedAt = &now
 		}
 		if err := e.saveStatus(ctx, o.fault, o.status); err != nil {
@@ -429,7 +429,8 @@ func (e *FaultEngine) save(ctx context.Context, cluster string, o *openFault, no
 		o.status.IsolatedAt, o.status.ReleasedAt = &now, nil
 	case o.isolate && o.status.IsolatedAt == nil:
 		o.status.IsolatedAt = o.fault.CreationTimestamp.DeepCopy()
-	case !o.isolate && wasIsolated:
+	// Stopping a Fault takes its action away before the engine sees it.
+	case !o.isolate && (wasIsolated || o.status.IsolatedAt != nil && o.status.ReleasedAt == nil):
 		o.status.ReleasedAt = &now
 	}
 	spec := o.newSpec(cluster)
