@@ -123,17 +123,17 @@ spec:
                 type: string
               subject:
                 description: 'AlertSubject is what an alert is about: a node, a workload,
-                  or the cluster when the alert names neither.'
+                  a workspace, or the cluster when the alert names none.'
                 properties:
                   id:
                     description: ID is the SaFE Workload's name.
                     type: string
                   kind:
-                    description: Kind is Node, Workload or Cluster.
+                    description: Kind is Node, Workload, Workspace or Cluster.
                     type: string
                   name:
                     description: |-
-                      Name is the node's name, or the workload's: the SaFE Workload's name, which is its ID, or the name
+                      Name is the node's or the workspace's name, or the workload's: the SaFE Workload's name, which is its ID, or the name
                       on the cluster of a workload SaFE did not submit.
                     type: string
                   namespace:

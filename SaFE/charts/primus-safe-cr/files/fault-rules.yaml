@@ -75,7 +75,7 @@
     recoverAfter: 0s
     notification: {silent: true}
 
-# An error whose bad data no program has read is only recorded; another within a day isolates the node.
+# An error whose bad data no program has read is only recorded; read, or another within a day, isolates the node.
 - name: gpu-memory-error
   hardware: true
   spec:
@@ -88,6 +88,10 @@
         expr: >-
           max by (node) (increase_prometheus(gpu_ecc_deferred_count[15m])) > 0
           or max by (node) (increase_prometheus(gpu_ecc_dbe_count[15m])) > 0
+    - name: consumed
+      log: {source: kernel, pattern: poison is consumed, patternType: contains, targetField: message, threshold: 1, window: 5m}
+      action: isolate
+      observe: true
     - name: repeated
       metric:
         expr: >-
@@ -135,6 +139,17 @@
       observe: true
     - name: check-310
       nodeCondition: {check: "310"}
+      action: isolate
+      observe: true
+    - name: pcie-fatal
+      log:
+        source: kernel
+        # As the kernel's PCIe error reporting words it; one that is not fatal says (Non-Fatal).
+        pattern: '(?i)(AER: .*|severity=Uncorrected )\(Fatal\)'
+        patternType: regex
+        targetField: message
+        threshold: 1
+        window: 5m
       action: isolate
       observe: true
     recoverAfter: 24h

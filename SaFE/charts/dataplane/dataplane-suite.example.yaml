@@ -55,7 +55,7 @@ spec:
   - name: victoriametrics
     chart:
       url: oci://registry-1.docker.io/primussafe/victoriametrics
-      version: 0.1.1
+      version: 0.1.2
     dependsOn: [vm-operator]
     values: |
       global:
@@ -115,7 +115,7 @@ spec:
   - name: dataplane-api
     chart:
       url: oci://registry-1.docker.io/primussafe/dataplane-api
-      version: 0.3.2
+      version: 0.3.3
     dependsOn: [postgres, victoriametrics, opensearch, telemetry-gateway]
     values: |
       retention:
@@ -145,7 +145,7 @@ spec:
   - name: fluent-bit
     chart:
       url: oci://registry-1.docker.io/primussafe/fluent-bit
-      version: 0.1.4
+      version: 0.1.5
     dependsOn: [opensearch, fluent-operator, telemetry-gateway]
     values: |
       # Container logs also go to the gateway's log parser, which attributes training logs to workloads.

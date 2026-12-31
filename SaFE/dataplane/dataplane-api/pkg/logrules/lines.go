@@ -18,13 +18,17 @@ import (
 	"unicode/utf8"
 
 	"k8s.io/klog/v2"
+
+	amdv1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
 )
 
 // LinesPath is where telemetry-gateway posts the container log lines, on the intake listener.
 const LinesPath = "/api/v1/logs/lines"
 
-// Line is one container log line as telemetry-gateway attributes it.
+// Line is one container log line, or one of the kernel, as telemetry-gateway attributes it.
 type Line struct {
+	// Kind is kernel for a line of the kernel, and empty for a container's.
+	Kind          string `json:"kind"`
 	WorkloadUID   string `json:"workload_uid"`
 	NodeName      string `json:"node_name"`
 	Namespace     string `json:"namespace"`
@@ -38,7 +42,7 @@ type LineBatch struct {
 	Logs []Line `json:"logs"`
 }
 
-// LinesResult is the answer. Rules is the number of container rules: with none, the sender may stop
+// LinesResult is the answer. Rules is the number of container and kernel rules: with none, the sender may stop
 // sending for a while.
 type LinesResult struct {
 	Accepted int `json:"accepted"`
@@ -102,7 +106,7 @@ type pendingGroup struct {
 	message string
 }
 
-// HandleLines takes a batch of container log lines and counts those matching a container rule.
+// HandleLines takes a batch of log lines and counts those matching a rule of their kind.
 func (m *Module) HandleLines(w http.ResponseWriter, r *http.Request) {
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, m.cfg.MaxBodyBytes))
 	if err != nil {
@@ -157,7 +161,14 @@ func lineLabels(l *Line) map[string]string {
 func (m *Module) match(rules []*rule, l *Line) {
 	var labels map[string]string
 	lower := ""
+	source := amdv1.LogRuleContainer
+	if l.Kind == string(amdv1.LogRuleKernel) {
+		source = amdv1.LogRuleKernel
+	}
 	for _, r := range rules {
+		if r.source != source {
+			continue
+		}
 		if r.regex == nil && lower == "" {
 			lower = strings.ToLower(l.Message)
 		}

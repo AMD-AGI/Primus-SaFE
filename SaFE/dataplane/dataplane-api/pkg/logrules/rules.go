@@ -106,7 +106,7 @@ func compileRule(key, data string, minWindow time.Duration) (*rule, error) {
 	}
 	fields, ok := amdv1.LogRuleFields[r.source]
 	if !ok {
-		return nil, fmt.Errorf("source %q is not event or container", r.source)
+		return nil, fmt.Errorf("source %q is not event, container or kernel", r.source)
 	}
 	if r.field == "" {
 		r.field = fields[0]

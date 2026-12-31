@@ -62,7 +62,7 @@ const (
 )
 
 // LogRuleSource is what a log rule counts.
-// +kubebuilder:validation:Enum=event;container
+// +kubebuilder:validation:Enum=event;container;kernel
 type LogRuleSource string
 
 const (
@@ -70,6 +70,8 @@ const (
 	LogRuleEvent LogRuleSource = "event"
 	// LogRuleContainer counts container log lines.
 	LogRuleContainer LogRuleSource = "container"
+	// LogRuleKernel counts the kernel log lines of the nodes, per node.
+	LogRuleKernel LogRuleSource = "kernel"
 )
 
 // LogPatternType is how a log rule's pattern matches: contains, a substring; regex, a Go regular expression (RE2
@@ -88,6 +90,7 @@ var LogRuleFields = map[LogRuleSource][]string{
 	LogRuleEvent: {"message", "reason", "event_type", "namespace", "pod_name", "container_name", "involved_kind",
 		"involved_name", "source_host", "source_component"},
 	LogRuleContainer: {"message"},
+	LogRuleKernel:    {"message"},
 }
 
 // +kubebuilder:rbac:groups=amd.com,resources=alertrules,verbs=get;list;watch;create;update;patch;delete

@@ -210,3 +210,32 @@ func TestRuleLinesFailures(t *testing.T) {
 		t.Errorf("stats %q", rec.Body.String())
 	}
 }
+
+// A line of the kernel goes to the rules with its node and kind, and one from before ten minutes, as a node that
+// is read for the first time sends them, does not.
+func TestKernelLinesGoToTheRules(t *testing.T) {
+	s := &rulesServer{rules: 1}
+	h := newRulesHandler(t, s)
+	now := time.Now()
+	at := func(ago time.Duration) float64 { return float64(now.Add(-ago).UnixMilli()) / 1000 }
+	var batch []LogEntry
+	body := fmt.Sprintf(`[
+		{"date": %f, "_TRANSPORT": "kernel", "_HOSTNAME": "node-01", "MESSAGE": "amdgpu: poison is consumed", "PRIORITY": "3"},
+		{"date": %f, "_TRANSPORT": "kernel", "_HOSTNAME": "node-01", "MESSAGE": "last week"},
+		{"date": %f, "log": "an old container line", "kubernetes": {"pod_name": "p", "host": "node-02"}}]`, at(time.Minute), at(7*24*time.Hour), at(time.Hour))
+	if err := json.Unmarshal([]byte(body), &batch); err != nil {
+		t.Fatal(err)
+	}
+	h.process(context.Background(), batch)
+	sendAll(h, now)
+	got := s.taken()
+	if len(got) != 1 || len(got[0]) != 2 {
+		t.Fatalf("requests %+v", got)
+	}
+	if want := (ruleLine{Kind: "kernel", NodeName: "node-01", Message: "amdgpu: poison is consumed"}); got[0][0] != want {
+		t.Errorf("line %+v, want %+v", got[0][0], want)
+	}
+	if got[0][1].Kind != "" || got[0][1].PodName != "p" {
+		t.Errorf("the container's line: %+v", got[0][1])
+	}
+}

@@ -28,9 +28,8 @@ metadata:
   labels:
     primus-safe.dataplane/fluentbit: "true"
 spec:
-  # Container logs only. Workload attribution comes from the kubernetes
-  # metadata, which dmesg and systemd records do not carry, so shipping them
-  # here would be volume the receiver could do nothing with.
+  # Container logs; the kernel's go through the output below. Those of the node services
+  # are not sent: no rule reads them, and nothing attributes them to a workload.
   match: kube-log.*
   retry_limit: {{ .Values.telemetryGateway.retryLimit | quote }}
   http:
@@ -44,4 +43,27 @@ spec:
     jsonDateFormat: double
     networking:
       connectTimeout: {{ .Values.telemetryGateway.connectTimeoutSeconds }}
+{{- if and .Values.inputs.dmesg.enabled .Values.telemetryGateway.kernelLogs }}
+---
+# The kernel's lines, for the log rules that read them (source kernel). An output of its own, so
+# that what holds up one does not hold up the other; the guards are the same.
+apiVersion: fluentbit.fluent.io/v1alpha2
+kind: ClusterOutput
+metadata:
+  name: dataplane-telemetry-gateway-kernel
+  labels:
+    primus-safe.dataplane/fluentbit: "true"
+spec:
+  match: dmesg.*
+  retry_limit: {{ .Values.telemetryGateway.retryLimit | quote }}
+  http:
+    host: {{ .Values.telemetryGateway.host }}
+    port: {{ .Values.telemetryGateway.port }}
+    uri: {{ .Values.telemetryGateway.uri }}
+    format: json
+    jsonDateKey: date
+    jsonDateFormat: double
+    networking:
+      connectTimeout: {{ .Values.telemetryGateway.connectTimeoutSeconds }}
+{{- end }}
 {{- end }}

@@ -42,6 +42,9 @@ victoriametrics:
     extraArgs:
       search.maxConcurrentRequests: "12"
       search.maxQueueDuration: "30s"
+      # A query that needs more is refused, rather than taking the replica, and every rule and dashboard with it,
+      # over its memory limit.
+      search.maxMemoryPerQuery: "1GiB"
 
   vminsert:
     replicas: 2
