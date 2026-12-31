@@ -60,6 +60,7 @@ rules:
       - alertrules.amd.com
       - alertsilences.amd.com
       - clusters.amd.com
+      - faultrules.amd.com
       - faults.amd.com
       - models.amd.com
       - nodeflavors.amd.com

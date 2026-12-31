@@ -100,12 +100,30 @@ func ForKind(kind schema.GroupVersionKind) interface{} {
 		return &amdv1.EmailChannelApplyConfiguration{}
 	case v1.SchemeGroupVersion.WithKind("ErasureCodedSpec"):
 		return &amdv1.ErasureCodedSpecApplyConfiguration{}
+	case v1.SchemeGroupVersion.WithKind("FailureCauseSource"):
+		return &amdv1.FailureCauseSourceApplyConfiguration{}
 	case v1.SchemeGroupVersion.WithKind("Fault"):
 		return &amdv1.FaultApplyConfiguration{}
 	case v1.SchemeGroupVersion.WithKind("FaultAlert"):
 		return &amdv1.FaultAlertApplyConfiguration{}
 	case v1.SchemeGroupVersion.WithKind("FaultNode"):
 		return &amdv1.FaultNodeApplyConfiguration{}
+	case v1.SchemeGroupVersion.WithKind("FaultNotification"):
+		return &amdv1.FaultNotificationApplyConfiguration{}
+	case v1.SchemeGroupVersion.WithKind("FaultRule"):
+		return &amdv1.FaultRuleApplyConfiguration{}
+	case v1.SchemeGroupVersion.WithKind("FaultRuleOverride"):
+		return &amdv1.FaultRuleOverrideApplyConfiguration{}
+	case v1.SchemeGroupVersion.WithKind("FaultRuleSpec"):
+		return &amdv1.FaultRuleSpecApplyConfiguration{}
+	case v1.SchemeGroupVersion.WithKind("FaultRuleStatus"):
+		return &amdv1.FaultRuleStatusApplyConfiguration{}
+	case v1.SchemeGroupVersion.WithKind("FaultRuleSubject"):
+		return &amdv1.FaultRuleSubjectApplyConfiguration{}
+	case v1.SchemeGroupVersion.WithKind("FaultSource"):
+		return &amdv1.FaultSourceApplyConfiguration{}
+	case v1.SchemeGroupVersion.WithKind("FaultSourceOverride"):
+		return &amdv1.FaultSourceOverrideApplyConfiguration{}
 	case v1.SchemeGroupVersion.WithKind("FaultSpec"):
 		return &amdv1.FaultSpecApplyConfiguration{}
 	case v1.SchemeGroupVersion.WithKind("FaultStatus"):
@@ -162,6 +180,8 @@ func ForKind(kind schema.GroupVersionKind) interface{} {
 		return &amdv1.NodeApplyConfiguration{}
 	case v1.SchemeGroupVersion.WithKind("NodeClusterStatus"):
 		return &amdv1.NodeClusterStatusApplyConfiguration{}
+	case v1.SchemeGroupVersion.WithKind("NodeConditionSource"):
+		return &amdv1.NodeConditionSourceApplyConfiguration{}
 	case v1.SchemeGroupVersion.WithKind("NodeExternalRef"):
 		return &amdv1.NodeExternalRefApplyConfiguration{}
 	case v1.SchemeGroupVersion.WithKind("NodeFlavor"):
@@ -226,6 +246,8 @@ func ForKind(kind schema.GroupVersionKind) interface{} {
 		return &amdv1.ResourceTemplateSpecApplyConfiguration{}
 	case v1.SchemeGroupVersion.WithKind("Role"):
 		return &amdv1.RoleApplyConfiguration{}
+	case v1.SchemeGroupVersion.WithKind("RuleWorkloads"):
+		return &amdv1.RuleWorkloadsApplyConfiguration{}
 	case v1.SchemeGroupVersion.WithKind("SecretEntity"):
 		return &amdv1.SecretEntityApplyConfiguration{}
 	case v1.SchemeGroupVersion.WithKind("SecretKeyReference"):

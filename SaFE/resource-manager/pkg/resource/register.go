@@ -68,6 +68,9 @@ func SetupControllers(ctx context.Context, mgr manager.Manager) error {
 	if err := SetupAlertRuleController(mgr); err != nil {
 		return err
 	}
+	if err := SetupFaultRuleController(mgr); err != nil {
+		return err
+	}
 	if err := SetupAddonSuiteController(mgr); err != nil {
 		return fmt.Errorf("failed to set up addon suite controller: %+v", err)
 	}

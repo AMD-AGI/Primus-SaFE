@@ -36,7 +36,7 @@ const alertRuleFieldManager = v1.AlertControllerName
 func logRuleFieldManager(rule string) string { return v1.AlertControllerName + "/" + rule }
 
 // reservedRuleLabels are the labels the platform sets on every alert of a rule; the webhook refuses them in a rule.
-var reservedRuleLabels = []string{"alertname", "cluster", "rule", "severity"}
+var reservedRuleLabels = []string{"alertname", "cluster", "rule", "severity", v1.FaultSourceLabel}
 
 // dataPlane is what the controller writes through on a data-plane cluster.
 type dataPlane struct {
@@ -78,17 +78,21 @@ func vmRule(rule *v1.AlertRule, cluster string) *unstructured.Unstructured {
 	if len(rule.Spec.Annotations) > 0 {
 		r["annotations"] = stringMapAny(rule.Spec.Annotations)
 	}
-	obj := &unstructured.Unstructured{Object: map[string]any{
+	return vmRuleOf(rule.Name, []any{r})
+}
+
+// vmRuleOf is the VMRule of a rule's name with rules as its one group.
+func vmRuleOf(name string, rules []any) *unstructured.Unstructured {
+	return &unstructured.Unstructured{Object: map[string]any{
 		"apiVersion": vmRuleGVR.GroupVersion().String(),
 		"kind":       "VMRule",
 		"metadata": map[string]any{
-			"name":      v1.AlertRuleVMRulePrefix + rule.Name,
+			"name":      v1.AlertRuleVMRulePrefix + name,
 			"namespace": v1.AlertNamespace,
-			"labels":    map[string]any{v1.AlertManagedByLabel: v1.AlertControllerName, v1.AlertRuleLabel: rule.Name},
+			"labels":    map[string]any{v1.AlertManagedByLabel: v1.AlertControllerName, v1.AlertRuleLabel: name},
 		},
-		"spec": map[string]any{"groups": []any{map[string]any{"name": rule.Name, "rules": []any{r}}}},
+		"spec": map[string]any{"groups": []any{map[string]any{"name": name, "rules": rules}}},
 	}}
-	return obj
 }
 
 // ruleDuration is d as vmalert reads a duration: a whole number of the largest of h, m, s and ms that divides it,
@@ -120,10 +124,13 @@ func renderedLogRule(rule *v1.AlertRule, cluster string) (string, error) {
 
 // applyVMRule writes a metric rule's VMRule whole, so a field the rule no longer has is removed.
 func (d dataPlane) applyVMRule(ctx context.Context, rule *v1.AlertRule, cluster string) error {
+	return d.applyVMRuleObject(ctx, vmRule(rule, cluster))
+}
+
+func (d dataPlane) applyVMRuleObject(ctx context.Context, obj *unstructured.Unstructured) error {
 	if d.dynamic == nil {
 		return fmt.Errorf("no dynamic client for the cluster")
 	}
-	obj := vmRule(rule, cluster)
 	_, err := d.dynamic.Resource(vmRuleGVR).Namespace(v1.AlertNamespace).Apply(ctx, obj.GetName(), obj,
 		metav1.ApplyOptions{FieldManager: alertRuleFieldManager, Force: true})
 	return err
@@ -148,14 +155,18 @@ func (d dataPlane) applyLogRule(ctx context.Context, rule *v1.AlertRule, cluster
 	if err != nil {
 		return err
 	}
+	return d.applyLogRuleValue(ctx, rule.Name, value)
+}
+
+func (d dataPlane) applyLogRuleValue(ctx context.Context, name, value string) error {
 	configMaps := d.kube.CoreV1().ConfigMaps(v1.AlertNamespace)
 	labels := applycorev1.ConfigMap(v1.LogRulesConfigMap, v1.AlertNamespace).
 		WithLabels(map[string]string{v1.AlertManagedByLabel: v1.AlertControllerName})
 	if _, err := configMaps.Apply(ctx, labels, metav1.ApplyOptions{FieldManager: alertRuleFieldManager, Force: true}); err != nil {
 		return err
 	}
-	key := applycorev1.ConfigMap(v1.LogRulesConfigMap, v1.AlertNamespace).WithData(map[string]string{rule.Name: value})
-	_, err = configMaps.Apply(ctx, key, metav1.ApplyOptions{FieldManager: logRuleFieldManager(rule.Name), Force: true})
+	key := applycorev1.ConfigMap(v1.LogRulesConfigMap, v1.AlertNamespace).WithData(map[string]string{name: value})
+	_, err := configMaps.Apply(ctx, key, metav1.ApplyOptions{FieldManager: logRuleFieldManager(name), Force: true})
 	return err
 }
 

@@ -389,6 +389,9 @@ func (d *Dispatcher) dispatch(ctx context.Context, key alertKey, alert *v1.Alert
 	if st.State != v1.AlertStateFiring && st.State != v1.AlertStateResolved {
 		return nil
 	}
+	if isFaultSignal(alert) {
+		return nil
+	}
 	cluster := key.cluster
 	now := d.now()
 	matchLabels := alertLabels(cluster, alert)
@@ -457,6 +460,13 @@ func (d *Dispatcher) dispatch(ctx context.Context, key alertKey, alert *v1.Alert
 		d.markResolveDone(key, firing)
 	}
 	return nil
+}
+
+// isFaultSignal reports whether an alert is a signal of a FaultRule: its fault is what people are told of, not the
+// signal. Only the rules of the platform carry their name as the rule label.
+func isFaultSignal(alert *v1.Alert) bool {
+	st := alert.Status
+	return st.Rule != "" && st.Labels["rule"] == st.Rule && st.Labels[v1.FaultSourceLabel] != ""
 }
 
 // alertLabels are what silences match, as alerting.SilenceLabels gives them.

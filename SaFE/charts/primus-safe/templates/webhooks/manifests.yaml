@@ -410,6 +410,27 @@ webhooks:
     service:
       name: {{ .Release.Name }}-webhooks
       namespace: {{ .Release.Namespace }}
+      path: /validate-amd-primus-safe-v1-faultrule
+  failurePolicy: Fail
+  name: vfaultrule.kb.io
+  rules:
+  - apiGroups:
+    - amd.com
+    apiVersions:
+    - v1
+    operations:
+    - CREATE
+    - UPDATE
+    resources:
+    - faultrules
+  sideEffects: None
+- admissionReviewVersions:
+  - v1
+  - v1beta1
+  clientConfig:
+    service:
+      name: {{ .Release.Name }}-webhooks
+      namespace: {{ .Release.Namespace }}
       path: /validate-amd-primus-safe-v1-alertsilence
   failurePolicy: Fail
   name: valertsilence.kb.io

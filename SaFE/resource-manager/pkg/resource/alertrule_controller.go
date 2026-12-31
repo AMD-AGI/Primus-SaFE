@@ -8,6 +8,7 @@ package resource
 import (
 	"context"
 	"fmt"
+	"slices"
 	"sort"
 	"sync"
 	"time"
@@ -41,13 +42,15 @@ const (
 	maxClusterMessage = 512
 )
 
-// AlertRuleController renders each AlertRule into the data-plane clusters its selector picks: a metric rule as a
-// VMRule, which vmalert there runs, a log rule as its key of the ConfigMap dataplane-log-rules, which dataplane-api's
-// log rule module runs. Both carry the managed-by label and are not edited by hand there. The result per cluster is
+// AlertRuleController renders each AlertRule, and in a second instance each FaultRule, into the data-plane clusters
+// its selector picks: a metric rule as a VMRule, which vmalert there runs, a log rule as its key of the ConfigMap
+// dataplane-log-rules, which dataplane-api's log rule module runs. Both carry the managed-by label and are not edited by hand there. The result per cluster is
 // in status.clusters, which is the only record of where a rule may be: a cluster is recorded there before the rule
 // is first written to it. A disabled rule, or a cluster the selector no longer picks, has its rendering removed.
 type AlertRuleController struct {
 	client.Client
+	// view wraps a new rule of the kind this instance renders; AlertRule when nil.
+	view func() clusterRule
 	// reader reads the rules from the API server rather than the cache, whose status may lag a patch of the last
 	// reconcile and so leave out a cluster the rule was written to.
 	reader client.Reader
@@ -76,6 +79,24 @@ func SetupAlertRuleController(mgr manager.Manager) error {
 		Complete(r)
 }
 
+// SetupFaultRuleController registers the controller that renders the metric and log signals of the FaultRules.
+func SetupFaultRuleController(mgr manager.Manager) error {
+	r := &AlertRuleController{Client: mgr.GetClient(), reader: mgr.GetAPIReader(), view: newFaultRuleView,
+		clients: factoryClients(commonutils.NewObjectManagerSingleton())}
+	return ctrlruntime.NewControllerManagedBy(mgr).
+		For(&v1.FaultRule{}, builder.WithPredicates(predicate.GenerationChangedPredicate{})).
+		Watches(&v1.Cluster{}, handler.EnqueueRequestsFromMapFunc(r.allRules)).
+		Complete(r)
+}
+
+// newRule wraps a new rule of the kind this instance renders.
+func (r *AlertRuleController) newRule() clusterRule {
+	if r.view != nil {
+		return r.view()
+	}
+	return newAlertRuleView()
+}
+
 // factoryClients returns the clients of a cluster from the client factories ClusterReconciler keeps.
 func factoryClients(objects *commonutils.ObjectManager) func(string) (dataPlane, error) {
 	return func(cluster string) (dataPlane, error) {
@@ -93,38 +114,38 @@ func factoryClients(objects *commonutils.ObjectManager) func(string) (dataPlane,
 
 // allRules enqueues every rule, since a cluster change can add it to or remove it from a selector.
 func (r *AlertRuleController) allRules(ctx context.Context, _ client.Object) []reconcile.Request {
-	rules := &v1.AlertRuleList{}
-	if err := r.List(ctx, rules); err != nil {
+	names, err := r.newRule().list(ctx, r.Client)
+	if err != nil {
 		klog.Errorf("[alertrule] list rules: %v", err)
 		return nil
 	}
-	requests := make([]reconcile.Request, 0, len(rules.Items))
-	for i := range rules.Items {
-		requests = append(requests, reconcile.Request{NamespacedName: types.NamespacedName{Name: rules.Items[i].Name}})
+	requests := make([]reconcile.Request, 0, len(names))
+	for _, name := range names {
+		requests = append(requests, reconcile.Request{NamespacedName: types.NamespacedName{Name: name}})
 	}
 	return requests
 }
 
 // Reconcile renders a rule into the clusters it selects and removes it from the others it was rendered into.
 func (r *AlertRuleController) Reconcile(ctx context.Context, req ctrlruntime.Request) (ctrlruntime.Result, error) {
-	rule := &v1.AlertRule{}
-	if err := r.apiReader().Get(ctx, req.NamespacedName, rule); err != nil {
+	rule := r.newRule()
+	if err := r.apiReader().Get(ctx, req.NamespacedName, rule.object()); err != nil {
 		return ctrlruntime.Result{}, client.IgnoreNotFound(err)
 	}
-	if !rule.DeletionTimestamp.IsZero() {
+	if !rule.object().GetDeletionTimestamp().IsZero() {
 		return r.delete(ctx, rule)
 	}
-	if controllerutil.AddFinalizer(rule, v1.AlertRuleFinalizer) {
-		if err := r.Update(ctx, rule); err != nil {
+	if controllerutil.AddFinalizer(rule.object(), rule.finalizer()) {
+		if err := r.Update(ctx, rule.object()); err != nil {
 			return ctrlruntime.Result{}, err
 		}
 	}
-	original := rule.DeepCopy()
+	original := rule.copy()
 	pending, err := r.reconcileRule(ctx, rule)
 	if err != nil {
 		return ctrlruntime.Result{}, err
 	}
-	rule.Status.ObservedGeneration = rule.Generation
+	rule.observe()
 	if err := r.patchStatus(ctx, original, rule); err != nil {
 		return ctrlruntime.Result{}, err
 	}
@@ -142,26 +163,29 @@ func (r *AlertRuleController) apiReader() client.Reader {
 }
 
 // patchStatus writes rule's status when it differs from original's.
-func (r *AlertRuleController) patchStatus(ctx context.Context, original, rule *v1.AlertRule) error {
-	if equality.Semantic.DeepEqual(original.Status, rule.Status) {
+func (r *AlertRuleController) patchStatus(ctx context.Context, original, rule clusterRule) error {
+	if equality.Semantic.DeepEqual(original.status(), rule.status()) {
 		return nil
 	}
-	return r.Status().Patch(ctx, rule, client.MergeFrom(original))
+	return r.Status().Patch(ctx, rule.object(), client.MergeFrom(original.object()))
 }
 
-// reconcileRule writes the clusters' results into rule.Status and reports whether one is not synced. A cluster
+// reconcileRule writes the clusters' results into the rule's status and reports whether one is not synced. A cluster
 // the rule has not been written to is recorded first, so a failed status patch afterwards cannot lose it.
-func (r *AlertRuleController) reconcileRule(ctx context.Context, rule *v1.AlertRule) (bool, error) {
+func (r *AlertRuleController) reconcileRule(ctx context.Context, rule clusterRule) (bool, error) {
 	var clusters []*v1.Cluster
 	missing := map[string]bool{}
-	if !rule.Spec.Disabled {
+	if sel := rule.selector(); sel != nil {
 		var err error
-		if clusters, missing, err = selectedClusters(ctx, r.Client, &rule.Spec.Clusters); err != nil {
+		if clusters, missing, err = selectedClusters(ctx, r.Client, sel); err != nil {
 			return false, err
 		}
+		clusters = slices.DeleteFunc(clusters, func(c *v1.Cluster) bool { return !rule.runsOn(c.Name) })
 	}
-	previous := make(map[string]v1.AlertRuleClusterStatus, len(rule.Status.Clusters))
-	for _, s := range rule.Status.Clusters {
+	name := rule.object().GetName()
+	recorded := *rule.clusters()
+	previous := make(map[string]v1.AlertRuleClusterStatus, len(recorded))
+	for _, s := range recorded {
 		previous[s.Name] = s
 	}
 	selected := map[string]bool{}
@@ -169,28 +193,28 @@ func (r *AlertRuleController) reconcileRule(ctx context.Context, rule *v1.AlertR
 	var statuses []v1.AlertRuleClusterStatus
 	pending, unrecorded := false, false
 	for _, cluster := range clusters {
-		name := cluster.Name
-		selected[name] = true
-		status := v1.AlertRuleClusterStatus{Name: name, Written: previous[name].Written}
-		d, err := r.dataPlaneOf(name, missing[name])
+		on := cluster.Name
+		selected[on] = true
+		status := v1.AlertRuleClusterStatus{Name: on, Written: previous[on].Written}
+		d, err := r.dataPlaneOf(on, missing[on])
 		if err != nil {
 			status.Message, pending = clusterMessage(err), true
 		} else {
-			planes[name] = d
+			planes[on] = d
 			unrecorded = unrecorded || !status.Written
 			status.Written = true
 		}
 		statuses = append(statuses, status)
 	}
-	for _, p := range rule.Status.Clusters {
+	for _, p := range recorded {
 		if !selected[p.Name] && p.Written {
 			statuses = append(statuses, p)
 		}
 	}
 	sort.Slice(statuses, func(i, j int) bool { return statuses[i].Name < statuses[j].Name })
 	if unrecorded {
-		original := rule.DeepCopy()
-		rule.Status.Clusters = recordOnly(statuses, previous)
+		original := rule.copy()
+		*rule.clusters() = recordOnly(statuses, previous)
 		if err := r.patchStatus(ctx, original, rule); err != nil {
 			return false, fmt.Errorf("record the clusters before writing to them: %w", err)
 		}
@@ -199,8 +223,8 @@ func (r *AlertRuleController) reconcileRule(ctx context.Context, rule *v1.AlertR
 	out := statuses[:0]
 	for _, status := range statuses {
 		if !selected[status.Name] {
-			if err := r.removeFrom(ctx, rule.Name, status.Name); err == nil {
-				r.forget(rule.Name, status.Name)
+			if err := r.removeFrom(ctx, name, status.Name); err == nil {
+				r.forget(name, status.Name)
 				continue
 			} else {
 				status.Synced, status.Message = false,
@@ -218,7 +242,7 @@ func (r *AlertRuleController) reconcileRule(ctx context.Context, rule *v1.AlertR
 		}
 		out = append(out, status)
 	}
-	rule.Status.Clusters = out
+	*rule.clusters() = out
 	return pending, nil
 }
 
@@ -246,11 +270,12 @@ func (r *AlertRuleController) dataPlaneOf(cluster string, missing bool) (dataPla
 }
 
 // write writes rule to a cluster within alertRuleClusterTimeout and remembers when it did.
-func (r *AlertRuleController) write(ctx context.Context, d dataPlane, rule *v1.AlertRule, cluster string) error {
+func (r *AlertRuleController) write(ctx context.Context, d dataPlane, rule clusterRule, cluster string) error {
 	ctx, cancel := context.WithTimeout(ctx, alertRuleClusterTimeout)
 	defer cancel()
-	if err := d.sync(ctx, rule, cluster); err != nil {
-		r.forget(rule.Name, cluster)
+	name := rule.object().GetName()
+	if err := rule.syncTo(ctx, d, cluster); err != nil {
+		r.forget(name, cluster)
 		return err
 	}
 	r.mu.Lock()
@@ -258,16 +283,16 @@ func (r *AlertRuleController) write(ctx context.Context, d dataPlane, rule *v1.A
 	if r.written == nil {
 		r.written = map[string]clusterWrite{}
 	}
-	r.written[rule.Name+"/"+cluster] = clusterWrite{generation: rule.Generation, at: r.clock()}
+	r.written[name+"/"+cluster] = clusterWrite{generation: rule.object().GetGeneration(), at: r.clock()}
 	return nil
 }
 
 // upToDate reports whether this process wrote the rule as it is now to the cluster within alertRuleResync.
-func (r *AlertRuleController) upToDate(rule *v1.AlertRule, cluster string) bool {
+func (r *AlertRuleController) upToDate(rule clusterRule, cluster string) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	w, ok := r.written[rule.Name+"/"+cluster]
-	return ok && w.generation == rule.Generation && r.clock().Sub(w.at) < alertRuleResync
+	w, ok := r.written[rule.object().GetName()+"/"+cluster]
+	return ok && w.generation == rule.object().GetGeneration() && r.clock().Sub(w.at) < alertRuleResync
 }
 
 func (r *AlertRuleController) forget(rule, cluster string) {
@@ -303,33 +328,34 @@ func (r *AlertRuleController) removeFrom(ctx context.Context, rule, cluster stri
 // delete removes the rule from every cluster it was written to, each on its own: the clusters it is removed from
 // leave the status, the others stay with the reason, and the rule goes once none is left. A cluster the rule was
 // never written to holds nothing.
-func (r *AlertRuleController) delete(ctx context.Context, rule *v1.AlertRule) (ctrlruntime.Result, error) {
-	if !controllerutil.ContainsFinalizer(rule, v1.AlertRuleFinalizer) {
+func (r *AlertRuleController) delete(ctx context.Context, rule clusterRule) (ctrlruntime.Result, error) {
+	name := rule.object().GetName()
+	if !controllerutil.ContainsFinalizer(rule.object(), rule.finalizer()) {
 		return ctrlruntime.Result{}, nil
 	}
-	original := rule.DeepCopy()
+	original := rule.copy()
 	var left []v1.AlertRuleClusterStatus
-	for _, c := range rule.Status.Clusters {
+	for _, c := range *rule.clusters() {
 		if !c.Written {
 			continue
 		}
-		if err := r.removeFrom(ctx, rule.Name, c.Name); err != nil {
-			klog.Warningf("[alertrule] remove %s from cluster %s: %v", rule.Name, c.Name, err)
+		if err := r.removeFrom(ctx, name, c.Name); err != nil {
+			klog.Warningf("[alertrule] remove %s from cluster %s: %v", name, c.Name, err)
 			left = append(left, v1.AlertRuleClusterStatus{Name: c.Name, Written: true,
 				Message: clusterMessage(fmt.Errorf("the rule is deleted and cannot be removed: %w", err))})
 			continue
 		}
-		r.forget(rule.Name, c.Name)
+		r.forget(name, c.Name)
 	}
 	if len(left) > 0 {
-		rule.Status.Clusters = left
+		*rule.clusters() = left
 		if err := r.patchStatus(ctx, original, rule); err != nil {
 			return ctrlruntime.Result{}, err
 		}
 		return ctrlruntime.Result{RequeueAfter: alertRuleRetry}, nil
 	}
-	controllerutil.RemoveFinalizer(rule, v1.AlertRuleFinalizer)
-	return ctrlruntime.Result{}, r.Update(ctx, rule)
+	controllerutil.RemoveFinalizer(rule.object(), rule.finalizer())
+	return ctrlruntime.Result{}, r.Update(ctx, rule.object())
 }
 
 // clusterMessage is err as a cluster's message in the status, bounded to maxClusterMessage bytes.

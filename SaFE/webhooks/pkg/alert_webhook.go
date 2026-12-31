@@ -35,11 +35,12 @@ import (
 // alertLabelName is what an alert label may be named, as in Prometheus.
 var alertLabelName = regexp.MustCompile(`^[a-zA-Z_][a-zA-Z0-9_]*$`)
 
-// AddAlertWebhooks registers the webhooks of the alert center's kinds: AlertRule, AlertSilence, NotificationChannel
+// AddAlertWebhooks registers the webhooks of the alert center's kinds: AlertRule, FaultRule, AlertSilence, NotificationChannel
 // and NotificationTemplate.
 func AddAlertWebhooks(mgr ctrlruntime.Manager, server *webhook.Server, decoder admission.Decoder) {
 	cli := mgr.GetClient()
 	(*server).Register(generateValidatePath(v1.AlertRuleKind), &webhook.Admission{Handler: &AlertRuleValidator{Client: cli, decoder: decoder}})
+	(*server).Register(generateValidatePath(v1.FaultRuleKind), &webhook.Admission{Handler: &FaultRuleValidator{Client: cli, decoder: decoder}})
 	(*server).Register(generateMutatePath(v1.AlertSilenceKind), &webhook.Admission{Handler: &AlertSilenceMutator{decoder: decoder}})
 	(*server).Register(generateValidatePath(v1.AlertSilenceKind), &webhook.Admission{Handler: &AlertSilenceValidator{decoder: decoder}})
 	(*server).Register(generateValidatePath(v1.NotificationChannelKind), &webhook.Admission{Handler: &NotificationChannelValidator{Client: cli, decoder: decoder}})
@@ -68,6 +69,11 @@ func (v *AlertRuleValidator) Handle(ctx context.Context, req admission.Request) 
 	if rule.Spec.Fault != nil && len(rule.Name) > v1.MaxFaultRuleName {
 		return handleError(v1.AlertRuleKind, commonerrors.NewBadRequest(fmt.Sprintf("spec.fault: the name of a rule with a fault block has at most %d "+
 			"characters, since the taint of the node is named after it; %s has %d", v1.MaxFaultRuleName, rule.Name, len(rule.Name))))
+	}
+	if req.Operation == admissionv1.Create {
+		if err := nameIsFree(ctx, v.Client, &v1.FaultRule{}, v1.FaultRuleKind, rule.Name); err != nil {
+			return handleError(v1.AlertRuleKind, err)
+		}
 	}
 	if err := v.validate(ctx, &rule.Spec); err != nil {
 		return handleError(v1.AlertRuleKind, err)
@@ -118,26 +124,33 @@ func (v *AlertRuleValidator) validate(ctx context.Context, spec *v1.AlertRuleSpe
 		return err
 	}
 	if n := spec.Notification; n != nil {
-		channels := make([]*v1.NotificationChannel, 0, len(n.Channels))
-		for _, name := range n.Channels {
-			ch := &v1.NotificationChannel{}
-			if err := mustExist(ctx, v.Client, ch, name, "spec.notification.channels"); err != nil {
-				return err
-			}
-			channels = append(channels, ch)
+		return validateNotification(ctx, v.Client, n.Channels, n.Template)
+	}
+	return nil
+}
+
+// validateNotification checks that a rule's channels and template exist, and that the template is for their type.
+func validateNotification(ctx context.Context, cli client.Client, names []string, template string) error {
+	channels := make([]*v1.NotificationChannel, 0, len(names))
+	for _, name := range names {
+		ch := &v1.NotificationChannel{}
+		if err := mustExist(ctx, cli, ch, name, "spec.notification.channels"); err != nil {
+			return err
 		}
-		if n.Template != "" {
-			tmpl := &v1.NotificationTemplate{}
-			if err := mustExist(ctx, v.Client, tmpl, n.Template, "spec.notification.template"); err != nil {
-				return err
-			}
-			for _, ch := range channels {
-				if ch.Spec.Type != tmpl.Spec.ChannelType {
-					return commonerrors.NewBadRequest(fmt.Sprintf("spec.notification.template: NotificationTemplate %s is for %s channels, "+
-						"and channel %s is %s; send a channel of another type with its own default template, in another rule",
-						tmpl.Name, tmpl.Spec.ChannelType, ch.Name, ch.Spec.Type))
-				}
-			}
+		channels = append(channels, ch)
+	}
+	if template == "" {
+		return nil
+	}
+	tmpl := &v1.NotificationTemplate{}
+	if err := mustExist(ctx, cli, tmpl, template, "spec.notification.template"); err != nil {
+		return err
+	}
+	for _, ch := range channels {
+		if ch.Spec.Type != tmpl.Spec.ChannelType {
+			return commonerrors.NewBadRequest(fmt.Sprintf("spec.notification.template: NotificationTemplate %s is for %s channels, "+
+				"and channel %s is %s; send a channel of another type with its own default template, in another rule",
+				tmpl.Name, tmpl.Spec.ChannelType, ch.Name, ch.Spec.Type))
 		}
 	}
 	return nil
@@ -192,8 +205,8 @@ func boundRuleText(spec *v1.AlertRuleSpec) error {
 }
 
 // reservedAlertLabels are the labels the alert controller sets on every alert of a rule: the rule's name,
-// its severity and the cluster it fired on.
-var reservedAlertLabels = []string{"alertname", "cluster", "rule", "severity"}
+// its severity and the cluster it fired on, and the one that tells the signals of a FaultRule from alerts.
+var reservedAlertLabels = []string{"alertname", "cluster", "rule", "severity", v1.FaultSourceLabel}
 
 // templateVariables are the variables vmalert defines for a rule's labels and annotations, declared so that
 // the parse knows them.
@@ -403,7 +416,17 @@ func (v *NotificationChannelValidator) Handle(ctx context.Context, req admission
 				refs = append(refs, rules.Items[i].Name)
 			}
 		}
-		return refuseReferenced(v1.NotificationChannelKind, req.Name, map[string][]string{v1.AlertRuleKind: refs})
+		faultRules := &v1.FaultRuleList{}
+		if err := v.List(ctx, faultRules); err != nil {
+			return handleError(v1.NotificationChannelKind, err)
+		}
+		var faultRefs []string
+		for i := range faultRules.Items {
+			if faultRuleSendsTo(&faultRules.Items[i], req.Name) {
+				faultRefs = append(faultRefs, faultRules.Items[i].Name)
+			}
+		}
+		return refuseReferenced(v1.NotificationChannelKind, req.Name, map[string][]string{v1.AlertRuleKind: refs, v1.FaultRuleKind: faultRefs})
 	case admissionv1.Create, admissionv1.Update:
 	default:
 		return admission.Allowed("")
@@ -486,7 +509,24 @@ func (v *NotificationTemplateValidator) refuseUsed(ctx context.Context, name str
 			refs[v1.AlertRuleKind] = append(refs[v1.AlertRuleKind], rules.Items[i].Name)
 		}
 	}
+	faultRules := &v1.FaultRuleList{}
+	if err := v.List(ctx, faultRules); err != nil {
+		return handleError(v1.NotificationTemplateKind, err)
+	}
+	for i := range faultRules.Items {
+		if n := faultRules.Items[i].Spec.Notification; n != nil && n.Template == name {
+			refs[v1.FaultRuleKind] = append(refs[v1.FaultRuleKind], faultRules.Items[i].Name)
+		}
+	}
 	return refuseReferenced(v1.NotificationTemplateKind, name, refs)
+}
+
+// faultRuleSendsTo reports whether a rule, or an override of it, names a channel.
+func faultRuleSendsTo(rule *v1.FaultRule, channel string) bool {
+	if n := rule.Spec.Notification; n != nil && slices.Contains(n.Channels, channel) {
+		return true
+	}
+	return slices.ContainsFunc(rule.Spec.Overrides, func(o v1.FaultRuleOverride) bool { return slices.Contains(o.Channels, channel) })
 }
 
 // refuseReferenced refuses to delete kind name while the objects in refs, by kind, refer to it.

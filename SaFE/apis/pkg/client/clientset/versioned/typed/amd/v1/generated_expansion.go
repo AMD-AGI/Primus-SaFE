@@ -22,6 +22,8 @@ type ClusterExpansion interface{}
 
 type FaultExpansion interface{}
 
+type FaultRuleExpansion interface{}
+
 type GPUUtilizationExpansion interface{}
 
 type ModelExpansion interface{}

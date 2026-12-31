@@ -264,6 +264,19 @@ func TestDispatchSendsTheChannelsOfTheRule(t *testing.T) {
 }
 
 // A resolved alert goes to the destinations its firing went to, and a new firing of the alert is sent again.
+// A signal of a FaultRule is not sent on its own, wherever an alert of the same rule would go.
+func TestDispatchLeavesOutTheSignalsOfFaultRules(t *testing.T) {
+	d, db := newDispatcher(t, channel("ops", v1.NotificationChannelTeams, nil), rule("gpu-lost", []string{"ops"}, ""))
+	send := func(name string, labels map[string]string) int {
+		a := alertObj(name, "gpu-lost", v1.AlertStateFiring, func(s *v1.AlertStatus) { s.Labels = labels })
+		require.NoError(t, d.dispatch(context.Background(), keyOf(a), a, lister(a)))
+		return len(db.deliveries(t))
+	}
+	assert.Equal(t, 0, send("a", map[string]string{"rule": "gpu-lost", v1.FaultSourceLabel: "metric"}))
+	assert.Equal(t, 1, send("b", map[string]string{"rule": "gpu-lost"}))
+	assert.Equal(t, 2, send("c", map[string]string{v1.FaultSourceLabel: "metric"}), "only the platform's rules have the rule label")
+}
+
 func TestDispatchResolvesWhereItFired(t *testing.T) {
 	d, db := newDispatcher(t, rule("gpu-hang", []string{"teams-infra"}, ""), channel("teams-infra", v1.NotificationChannelTeams, nil),
 		channel("late", v1.NotificationChannelWebhook, nil))
