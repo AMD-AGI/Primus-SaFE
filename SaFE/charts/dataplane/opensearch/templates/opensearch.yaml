@@ -13,7 +13,11 @@ spec:
     httpPort: {{ .Values.opensearch.httpPort }}
     serviceName: {{ .Values.opensearch.name }}
     pluginsList: []
-    setVMMaxMapCount: true
+    setVMMaxMapCount: {{ .Values.opensearch.setVMMaxMapCount }}
+    {{- with .Values.opensearch.additionalConfig }}
+    additionalConfig:
+      {{- toYaml . | nindent 6 }}
+    {{- end }}
     {{- if .Values.global.imageRegistry }}
     image: "{{ .Values.global.imageRegistry }}/opensearchproject/opensearch:{{ .Values.opensearch.version }}"
     {{- end }}
@@ -29,6 +33,18 @@ spec:
     replicas: {{ .Values.opensearch.dashboards.replicas }}
     {{- with (.Values.global | default dict).affinity }}
     affinity:
+      {{- toYaml . | nindent 6 }}
+    {{- end }}
+  {{- end }}
+
+  {{- if or .Values.global.tolerations .Values.opensearch.bootstrap.resources }}
+  bootstrap:
+    {{- with .Values.global.tolerations }}
+    tolerations:
+      {{- toYaml . | nindent 6 }}
+    {{- end }}
+    {{- with .Values.opensearch.bootstrap.resources }}
+    resources:
       {{- toYaml . | nindent 6 }}
     {{- end }}
   {{- end }}
@@ -52,6 +68,23 @@ spec:
       {{- with ($.Values.global | default dict).affinity }}
       affinity:
         {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with ($.Values.global | default dict).tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with ($.Values.global | default dict).priorityClassName }}
+      priorityClassName: {{ . }}
+      {{- end }}
+      {{- if ($.Values.global | default dict).spreadReplicas }}
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: DoNotSchedule
+          labelSelector:
+            matchLabels:
+              opster.io/opensearch-cluster: {{ $.Values.opensearch.name }}
+              opster.io/opensearch-nodepool: {{ .name }}
       {{- end }}
   {{- end }}
 

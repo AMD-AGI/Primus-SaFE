@@ -7,5 +7,5 @@ apiVersion: v2
 name: vk-log-puller
 description: Follows the container logs of SaFE workload Pods on virtual-kubelet nodes and pushes them to telemetry-gateway's store route
 type: application
-version: 0.1.0
+version: 0.1.1
 appVersion: "0.1.0"

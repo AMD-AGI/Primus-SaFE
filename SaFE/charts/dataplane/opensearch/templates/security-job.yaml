@@ -1,0 +1,65 @@
+{{- if and .Values.opensearch.enabled .Values.opensearch.securityJob.enabled }}
+{{- /*
+Applies the securityconfig as the operator's own securityconfig-update job does. That job takes no tolerations, so
+on a cluster whose nodes are all tainted it stays pending and the admin user is never created. It is left pending:
+the operator finds it by its checksum and does nothing more. This one does nothing once the admin user can sign in,
+since applying the files again would reset the users created since. The name follows the spec, as a Job is immutable.
+*/}}
+{{- $name := .Values.opensearch.name }}
+{{- $image := printf "%s/opensearchproject/opensearch:%s" (.Values.global.imageRegistry | default "docker.io") .Values.opensearch.version }}
+{{- $spec := dict "image" $image "tolerations" .Values.global.tolerations "priority" .Values.global.priorityClassName "resources" .Values.opensearch.securityJob.resources }}
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ $name }}-securityconfig-apply-{{ toJson $spec | sha256sum | trunc 8 }}
+  namespace: {{ .Release.Namespace }}
+spec:
+  backoffLimit: 6
+  template:
+    spec:
+      restartPolicy: OnFailure
+      {{- with .Values.global.priorityClassName }}
+      priorityClassName: {{ . }}
+      {{- end }}
+      {{- with .Values.global.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: apply
+          image: {{ $image | quote }}
+          command: ["/bin/bash", "-c"]
+          args:
+            - |
+              host={{ $name }}.{{ .Release.Namespace }}.svc
+              dir=/usr/share/opensearch
+              until [ "$(curl -sk -o /dev/null -w '%{http_code}' --max-time 10 "https://$host:{{ .Values.opensearch.httpPort }}/")" != 000 ]; do
+                echo "waiting for $host"; sleep 10
+              done
+              signed_in() {
+                [ "$(printf 'user = "%s:%s"\n' "$ADMIN_USER" "$ADMIN_PASSWORD" | curl -sk -K - -o /dev/null -w '%{http_code}' --max-time 10 "https://$host:{{ .Values.opensearch.httpPort }}/")" = 200 ]
+              }
+              if signed_in; then echo "the admin user can sign in, nothing to apply"; exit 0; fi
+              for i in $(seq 1 30); do
+                bash "$dir/plugins/opensearch-security/tools/securityadmin.sh" -cacert /certs/ca.crt -cert /certs/tls.crt \
+                  -key /certs/tls.key -cd "$dir/config/opensearch-security" -icl -nhnv -h "$host" -p {{ .Values.opensearch.httpPort }} \
+                  && signed_in && exit 0
+                sleep 20
+              done
+              exit 1
+          env:
+            - name: ADMIN_USER
+              valueFrom: {secretKeyRef: {name: {{ include "opensearch.adminSecretName" . }}, key: username}}
+            - name: ADMIN_PASSWORD
+              valueFrom: {secretKeyRef: {name: {{ include "opensearch.adminSecretName" . }}, key: password}}
+          resources:
+            {{- toYaml .Values.opensearch.securityJob.resources | nindent 12 }}
+          volumeMounts:
+            - {name: admin-cert, mountPath: /certs, readOnly: true}
+            - {name: securityconfig, mountPath: /usr/share/opensearch/config/opensearch-security/internal_users.yml, subPath: internal_users.yml, readOnly: true}
+      volumes:
+        - name: admin-cert
+          secret: {secretName: {{ $name }}-admin-cert}
+        - name: securityconfig
+          secret: {secretName: {{ $name }}-securityconfig}
+{{- end }}

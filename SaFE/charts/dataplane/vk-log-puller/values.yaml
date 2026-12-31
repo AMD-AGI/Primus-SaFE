@@ -8,6 +8,7 @@
 global:
   # Replaces image.registry, e.g. for a registry the cluster can resolve.
   imageRegistry: ""
+  priorityClassName: ""
 
 image:
   registry: docker.io

@@ -6,7 +6,14 @@
 # The CRDs ship in crds/: helm installs them when they are missing and never upgrades or deletes them,
 # so a cluster that already has them (from another release) keeps its own, and uninstalling this chart
 # leaves every VMCluster and VMAgent in place.
+# The operator's rights in the release namespace alone, without the ClusterRoleBinding of the upstream chart. Turn
+# victoria-metrics-operator.rbac.create off with it.
+namespacedRbac:
+  enabled: false
+
 victoria-metrics-operator:
+  rbac:
+    create: true
   crd:
     create: false
   # Only the data plane namespace: other operators on the cluster may watch their own namespaces.

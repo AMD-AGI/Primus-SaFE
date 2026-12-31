@@ -1,0 +1,14 @@
+{{- if and .Values.victoriametrics.enabled .Values.vmalert.enabled .Values.vmalert.ruleGroups }}
+# Rules of the data plane itself, next to those the management plane's alert controller writes and removes here.
+apiVersion: operator.victoriametrics.com/v1beta1
+kind: VMRule
+metadata:
+  name: {{ .Values.vmalert.name }}-chart
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app.kubernetes.io/managed-by: {{ .Release.Service }}
+    primus-safe.amd.com/managed-by: chart # a label key, not a host; internal-scan: allow
+spec:
+  groups:
+    {{- toYaml .Values.vmalert.ruleGroups | nindent 4 }}
+{{- end }}

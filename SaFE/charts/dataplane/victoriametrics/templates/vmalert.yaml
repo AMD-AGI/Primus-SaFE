@@ -16,7 +16,14 @@ spec:
   evaluationInterval: {{ .evaluationInterval | quote }}
   # The VMRules of this namespace that the alert controller wrote, unless set otherwise.
   ruleSelector:
+    {{- if .ruleGroups }}
+    matchExpressions:
+      - key: primus-safe.amd.com/managed-by # a label key, not a host; internal-scan: allow
+        operator: In
+        values: [alert-controller, chart]
+    {{- else }}
     {{- toYaml .ruleSelector | nindent 4 }}
+    {{- end }}
   datasource:
     url: "http://vmselect-{{ $vm }}.{{ $ns }}.svc:8481/select/0/prometheus"
   remoteRead:
@@ -40,6 +47,13 @@ spec:
   {{- with ($.Values.global | default dict).affinity }}
   affinity:
     {{- toYaml . | nindent 4 }}
+  {{- end }}
+  {{- with ($.Values.global | default dict).tolerations }}
+  tolerations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  {{- with ($.Values.global | default dict).priorityClassName }}
+  priorityClassName: {{ . }}
   {{- end }}
 {{- end }}
 {{- end }}

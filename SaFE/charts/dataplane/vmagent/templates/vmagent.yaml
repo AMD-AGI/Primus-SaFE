@@ -48,6 +48,17 @@ spec:
   affinity:
     {{- toYaml . | nindent 4 }}
   {{- end }}
+  {{- with ($.Values.global | default dict).tolerations }}
+  tolerations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  {{- with ($.Values.global | default dict).priorityClassName }}
+  priorityClassName: {{ . }}
+  {{- end }}
+  {{- with .Values.vmagent.remoteWriteSettings }}
+  remoteWriteSettings:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
 
   {{- if or .Values.vmagent.kubeletCadvisor.enabled .Values.vmagent.kubeletResource.enabled .Values.vmagent.safeSelfHealth.enabled .Values.vmagent.extraScrapeConfigs }}
   inlineScrapeConfig: |

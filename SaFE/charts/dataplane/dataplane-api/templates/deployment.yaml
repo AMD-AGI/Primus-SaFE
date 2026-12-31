@@ -31,6 +31,9 @@ spec:
       # Above the request timeout and the 2s dataplane-api adds to it to drain, so a request in flight when the
       # pod stops is still answered.
       terminationGracePeriodSeconds: {{ .Values.terminationGracePeriodSeconds }}
+      {{- with (.Values.global | default dict).priorityClassName }}
+      priorityClassName: {{ . }}
+      {{- end }}
       securityContext:
         {{- toYaml .Values.podSecurityContext | nindent 8 }}
       containers:
@@ -154,7 +157,7 @@ spec:
       affinity:
         {{- toYaml . | nindent 8 }}
       {{- end }}
-      {{- with .Values.tolerations }}
+      {{- with .Values.tolerations | default (.Values.global | default dict).tolerations }}
       tolerations:
         {{- toYaml . | nindent 8 }}
       {{- end }}

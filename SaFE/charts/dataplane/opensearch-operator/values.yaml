@@ -18,6 +18,9 @@ manager:
   # The one namespace it manages OpenSearchClusters in, the release's when empty: other operators on the cluster may
   # watch their own namespaces.
   watchNamespace: ""
+  # Give it a Role in the release namespace instead of a ClusterRole. The ClusterRole can read and write every Secret,
+  # Pod and workload of the cluster, which it needs only to watch other namespaces.
+  namespacedRole: false
   parallelRecoveryEnabled: false
   dnsBase: ""
   resources:
@@ -78,5 +81,6 @@ serviceAccount:
   name: ""
 nodeSelector: {}
 tolerations: []
+priorityClassName: ""
 securityContext:
   runAsNonRoot: true

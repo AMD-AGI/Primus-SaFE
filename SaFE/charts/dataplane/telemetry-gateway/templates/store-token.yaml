@@ -1,0 +1,18 @@
+{{- $token := dig "store" "tokenSecret" (dict) .Values.logs }}
+{{- if and (dig "store" "enabled" false .Values.logs) $token.generate }}
+{{- /* The bearer token of the store route, read back on upgrade so that the log puller's copy stays valid. */}}
+{{- $existing := lookup "v1" "Secret" .Release.Namespace $token.name }}
+{{- $key := $token.key | default "token" }}
+apiVersion: v1
+kind: Secret
+metadata:
+  name: {{ required "logs.store.tokenSecret.name is required" $token.name }}
+  namespace: {{ .Release.Namespace }}
+type: Opaque
+data:
+  {{- if and $existing (hasKey ($existing.data | default dict) $key) }}
+  {{ $key }}: {{ index $existing.data $key }}
+  {{- else }}
+  {{ $key }}: {{ randAlphaNum 48 | b64enc }}
+  {{- end }}
+{{- end }}

@@ -1,0 +1,172 @@
+{{- if .Values.namespacedRbac.enabled }}
+{{- /*
+The upstream chart binds the operator's account to a ClusterRole even when it leaves that ClusterRole out, because the
+operator watches one namespace: whoever creates a ClusterRole of that name later gives the operator its rights in the
+whole cluster. These are its rights in the release namespace alone, for use with the upstream chart's rbac.create off.
+They are the upstream Role's without the cluster-scoped resources, which a Role cannot grant.
+*/}}
+{{- $op := index .Values "victoria-metrics-operator" }}
+{{- if $op.rbac.create }}
+{{- fail "namespacedRbac needs victoria-metrics-operator.rbac.create: false" }}
+{{- end }}
+{{- $name := printf "%s-victoria-metrics-operator" .Release.Name }}
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+rules:
+  - apiGroups:
+      - coordination.k8s.io
+    resources:
+      - leases
+    verbs:
+      - create
+      - get
+      - update
+  - apiGroups:
+      - ''
+    resources:
+      - configmaps
+      - configmaps/finalizers
+      - endpoints
+      - events
+      - persistentvolumeclaims
+      - persistentvolumeclaims/finalizers
+      - pods
+      - secrets
+      - secrets/finalizers
+      - services
+      - services/finalizers
+      - serviceaccounts
+      - serviceaccounts/finalizers
+    verbs:
+      - '*'
+  - apiGroups:
+      - ''
+    resources:
+      - configmaps/status
+    verbs:
+      - get
+      - list
+      - watch
+  - apiGroups:
+      - apps
+    resources:
+      - deployments
+      - deployments/finalizers
+      - replicasets
+      - statefulsets
+      - statefulsets/finalizers
+      - statefulsets/status
+    verbs:
+      - '*'
+  - apiGroups:
+      - monitoring.coreos.com
+    resources:
+      - '*'
+    verbs:
+      - '*'
+  - apiGroups:
+      - rbac.authorization.k8s.io
+    resources:
+      - roles
+      - rolebindings
+    verbs:
+      - '*'
+  - apiGroups:
+      - policy
+    resources:
+      - poddisruptionbudgets
+      - poddisruptionbudgets/finalizers
+    verbs:
+      - '*'
+  - apiGroups:
+      - autoscaling
+    resources:
+      - horizontalpodautoscalers
+    verbs:
+      - '*'
+  - apiGroups:
+      - networking.k8s.io
+    resources:
+      - ingresses
+      - ingresses/finalizers
+    verbs:
+      - '*'
+  - apiGroups:
+      - discovery.k8s.io
+    resources:
+      - endpointslices
+    verbs:
+      - list
+      - watch
+      - get
+  - apiGroups:
+      - operator.victoriametrics.com
+    resources:
+      - vlogs
+      - vlogs/finalizers
+      - vlogs/status
+      - vmagents
+      - vmagents/finalizers
+      - vmagents/status
+      - vmalertmanagerconfigs
+      - vmalertmanagerconfigs/finalizers
+      - vmalertmanagerconfigs/status
+      - vmalertmanagers
+      - vmalertmanagers/finalizers
+      - vmalertmanagers/status
+      - vmalerts
+      - vmalerts/finalizers
+      - vmalerts/status
+      - vmauths
+      - vmauths/finalizers
+      - vmauths/status
+      - vmclusters
+      - vmclusters/finalizers
+      - vmclusters/status
+      - vmnodescrapes
+      - vmnodescrapes/finalizers
+      - vmnodescrapes/status
+      - vmpodscrapes
+      - vmpodscrapes/finalizers
+      - vmpodscrapes/status
+      - vmprobes
+      - vmprobes/finalizers
+      - vmprobes/status
+      - vmrules
+      - vmrules/finalizers
+      - vmrules/status
+      - vmscrapeconfigs
+      - vmscrapeconfigs/finalizers
+      - vmscrapeconfigs/status
+      - vmservicescrapes
+      - vmservicescrapes/finalizers
+      - vmservicescrapes/status
+      - vmsingles
+      - vmsingles/finalizers
+      - vmsingles/status
+      - vmstaticscrapes
+      - vmstaticscrapes/finalizers
+      - vmstaticscrapes/status
+      - vmusers
+      - vmusers/finalizers
+      - vmusers/status
+    verbs:
+      - '*'
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ $name }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ $name }}
+    namespace: {{ .Release.Namespace }}
+{{- end }}
