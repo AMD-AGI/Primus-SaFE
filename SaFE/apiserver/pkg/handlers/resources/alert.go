@@ -531,6 +531,9 @@ func (h *Handler) collectAlerts(ctx context.Context, q *alertQuery, v *alertView
 	}
 	for cluster, alerts := range raw {
 		for _, a := range alerts {
+			if isFaultSignal(&a) {
+				continue
+			}
 			r := alertRecordOf(cluster, a, names)
 			if q.keeps(&r.item) && v.sees(&r.item) {
 				res.records = append(res.records, r)
@@ -778,7 +781,7 @@ func (h *Handler) getAlert(c *gin.Context) (interface{}, error) {
 	if err != nil {
 		return nil, detailError(id, cluster, err)
 	}
-	if len(list.Items) == 0 {
+	if len(list.Items) == 0 || isFaultSignal(&list.Items[0]) {
 		return nil, notFound
 	}
 	newest := list.Items[0]

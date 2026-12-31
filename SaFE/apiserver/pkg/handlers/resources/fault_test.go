@@ -29,8 +29,8 @@ import (
 	mock_client "github.com/AMD-AIG-AIMA/SAFE/common/pkg/database/client/mock"
 )
 
-// TestCvtToFaultResponseItem tests the conversion from database Fault to response item
-func TestCvtToFaultResponseItem(t *testing.T) {
+// TestFaultOf tests the conversion from database Fault to response item
+func TestFaultOf(t *testing.T) {
 	now := time.Now()
 
 	tests := []struct {
@@ -133,7 +133,7 @@ func TestCvtToFaultResponseItem(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			result := cvtToFaultResponseItem(tt.fault)
+			result, _, _ := faultOf(tt.fault, &faultNames{})
 			tt.validate(t, result)
 		})
 	}

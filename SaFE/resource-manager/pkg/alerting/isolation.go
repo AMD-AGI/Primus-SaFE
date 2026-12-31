@@ -8,47 +8,11 @@ package alerting
 import (
 	"slices"
 	"sort"
-	"strings"
-
-	corev1 "k8s.io/api/core/v1"
 
 	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/alerting"
-	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/common"
 	commonfaults "github.com/AMD-AIG-AIMA/SAFE/common/pkg/faults"
 )
-
-// isolationLimit is how many of n nodes may be isolated for the rules to isolate another, with that one: a fifth, and
-// one at least.
-func isolationLimit(n int) int { return max(n/5, 1) }
-
-// notIsolation are the prefixes of the taints Kubernetes and its add-ons set, which say what a node is or how it is, not
-// that somebody took it out of service.
-var notIsolation = []string{"node.kubernetes.io/", "node-role.kubernetes.io/", "node.cloudprovider.kubernetes.io/", "node.cilium.io/",
-	"virtual-kubelet.io/"}
-
-// isVirtual reports whether a node is a virtual-kubelet node, whose taints in SaFE do not reach the cluster.
-func isVirtual(node *v1.Node) bool {
-	return node.IsExternal() || node.Labels[v1.VirtualKubeletTypeLabelKey] == v1.VirtualKubeletTypeLabelValue
-}
-
-func hasTaint(action string) bool {
-	return slices.Contains(strings.Split(action, ","), common.TaintAction)
-}
-
-// isolatedByOthers reports whether something other than the taints in own keeps new workloads off a node: a cordon, a
-// taint a person set, or a fault that is not in this round. The taints of an addon upgrade and of a workload's sticky
-// nodes are planned and do not count.
-func isolatedByOthers(node *v1.Node, own map[string]bool) bool {
-	if node.Status.Unschedulable {
-		return true
-	}
-	counts := func(t corev1.Taint) bool {
-		return t.Effect != corev1.TaintEffectPreferNoSchedule && !own[t.Key] && !commonfaults.IsSystemReservedTaint(t.Key) &&
-			!slices.ContainsFunc(notIsolation, func(p string) bool { return strings.HasPrefix(t.Key, p) })
-	}
-	return slices.ContainsFunc(node.Spec.Taints, counts) || slices.ContainsFunc(node.Status.Taints, counts)
-}
 
 // isolationWish is what the rule, as it is now, asks for a Fault: the signal that asks to isolate the node, of those that
 // have held during the Fault, and why it is not isolated for it when that does not depend on other nodes.
@@ -66,7 +30,7 @@ func isolationWish(f *openFault) (source *v1.FaultSource, reason string) {
 	switch {
 	case !asks:
 		return nil, v1.FaultNotRequested
-	case isVirtual(f.node):
+	case commonfaults.IsVirtual(f.node):
 		return nil, v1.FaultVirtualNode
 	case source == nil:
 		return nil, v1.FaultLightSignal
@@ -96,11 +60,11 @@ func decideIsolation(cluster string, nodes []v1.Node, open []*openFault, silence
 	}
 	total, isolated := 0, map[string]bool{}
 	for i := range nodes {
-		if isVirtual(&nodes[i]) {
+		if commonfaults.IsVirtual(&nodes[i]) {
 			continue
 		}
 		total++
-		if isolatedByOthers(&nodes[i], own[nodes[i].Name]) {
+		if commonfaults.IsIsolated(&nodes[i], own[nodes[i].Name]) {
 			isolated[nodes[i].Name] = true
 		}
 	}
@@ -116,7 +80,7 @@ func decideIsolation(cluster string, nodes []v1.Node, open []*openFault, silence
 		}
 		switch {
 		case reason != "":
-		case hasTaint(f.fault.Spec.Action):
+		case commonfaults.HasTaintAction(f.fault.Spec.Action):
 			f.isolate, isolated[f.node.Name] = true, true
 		case silencedBy(silences, faultLabels(cluster, f)):
 			f.reason = v1.FaultSilenced
@@ -136,7 +100,7 @@ func decideIsolation(cluster string, nodes []v1.Node, open []*openFault, silence
 		}
 		return a.fault.Name < b.fault.Name
 	})
-	limit := isolationLimit(total)
+	limit := commonfaults.IsolationLimit(total)
 	for _, f := range waiting {
 		if !isolated[f.node.Name] && len(isolated) >= limit {
 			f.reason = v1.FaultClusterLimit
