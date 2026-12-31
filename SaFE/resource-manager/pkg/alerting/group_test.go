@@ -479,7 +479,7 @@ func TestTheFlushCheckWithoutInhibitionAndForAGoneResolved(t *testing.T) {
 	assert.Equal(t, []string{"resolved", "c1.i"}, []string{got[1].State, got[1].AlertID})
 }
 
-// The flush reads the silences and each cluster's alerts once, however many alerts it checks.
+// The flush reads the silences and each cluster's alerts and faults once, however many alerts it checks.
 func TestTheFlushReadsOncePerCluster(t *testing.T) {
 	d, db, now := newGroupingDispatcher(t, rule("gpu-ecc", []string{"teams-infra"}, ""), channel("teams-infra", v1.NotificationChannelTeams, nil))
 	var alerts []*v1.Alert
@@ -489,11 +489,14 @@ func TestTheFlushReadsOncePerCluster(t *testing.T) {
 	dispatchAll(t, d, alerts...)
 	counting := &countingLister{AlertNamespaceLister: lister(alerts...)}
 	d.watchers["c1"] = &watcher{lister: counting}
-	silenceLists := 0
+	silenceLists, faultLists := 0, 0
 	d.client = interceptor.NewClient(d.client.(client.WithWatch), interceptor.Funcs{
 		List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
 			if _, ok := list.(*v1.AlertSilenceList); ok {
 				silenceLists++
+			}
+			if _, ok := list.(*v1.FaultList); ok {
+				faultLists++
 			}
 			return c.List(ctx, list, opts...)
 		},
@@ -503,6 +506,7 @@ func TestTheFlushReadsOncePerCluster(t *testing.T) {
 	require.Len(t, db.deliveries(t), 20)
 	assert.Equal(t, 1, counting.lists, "the cluster's alerts")
 	assert.Equal(t, 1, silenceLists)
+	assert.Equal(t, 1, faultLists)
 }
 
 // countingLister counts the lists of all alerts.

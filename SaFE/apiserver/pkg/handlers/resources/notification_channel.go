@@ -8,11 +8,11 @@ package resources
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/url"
-	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -90,16 +90,21 @@ func (h *Handler) TestNotificationChannel(c *gin.Context) { handle(c, h.testNoti
 // channelSecretName is the name of the Secret that holds a channel's address.
 func channelSecretName(channel string) string { return channelSecretPrefix + channel }
 
-// channelReferences are the rules that send to a channel.
+// channelReferences are the alert and fault rules that send to a channel, on some cluster at least.
 func (h *Handler) channelReferences(ctx context.Context, name string) ([]string, error) {
-	rules := &v1.AlertRuleList{}
-	if err := h.List(ctx, rules); err != nil {
+	rules, faultRules := &v1.AlertRuleList{}, &v1.FaultRuleList{}
+	if err := errors.Join(h.List(ctx, rules), h.List(ctx, faultRules)); err != nil {
 		return nil, err
 	}
 	refs := []string{}
 	for i := range rules.Items {
-		if n := rules.Items[i].Spec.Notification; n != nil && slices.Contains(n.Channels, name) {
+		if rules.Items[i].SendsTo(name) {
 			refs = append(refs, rules.Items[i].Name)
+		}
+	}
+	for i := range faultRules.Items {
+		if faultRules.Items[i].SendsTo(name) {
+			refs = append(refs, faultRules.Items[i].Name)
 		}
 	}
 	sort.Strings(refs)

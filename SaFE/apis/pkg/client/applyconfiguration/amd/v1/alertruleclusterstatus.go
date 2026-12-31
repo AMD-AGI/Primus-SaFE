@@ -16,6 +16,9 @@ type AlertRuleClusterStatusApplyConfiguration struct {
 	// Written is recorded before the rule is first written to the cluster, so the rule may be there until it is
 	// removed; a cluster the rule was never written to holds nothing to remove.
 	Written *bool `json:"written,omitempty"`
+	// HasData is whether the metrics store of the cluster has a series of the rule's metrics; left out while it is not
+	// known, as for a rule without a metric.
+	HasData *bool `json:"hasData,omitempty"`
 	// Message says why the rule is not synced.
 	Message *string `json:"message,omitempty"`
 }
@@ -47,6 +50,14 @@ func (b *AlertRuleClusterStatusApplyConfiguration) WithSynced(value bool) *Alert
 // If called multiple times, the Written field is set to the value of the last call.
 func (b *AlertRuleClusterStatusApplyConfiguration) WithWritten(value bool) *AlertRuleClusterStatusApplyConfiguration {
 	b.Written = &value
+	return b
+}
+
+// WithHasData sets the HasData field in the declarative configuration to the given value
+// and returns the receiver, so that objects can be built by chaining "With" function invocations.
+// If called multiple times, the HasData field is set to the value of the last call.
+func (b *AlertRuleClusterStatusApplyConfiguration) WithHasData(value bool) *AlertRuleClusterStatusApplyConfiguration {
+	b.HasData = &value
 	return b
 }
 

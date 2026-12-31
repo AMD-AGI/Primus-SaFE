@@ -102,13 +102,16 @@ func (h *Handler) CreateAlertRule(c *gin.Context) { handle(c, h.createAlertRule)
 // UpdateAlertRule replaces an alert rule's spec.
 func (h *Handler) UpdateAlertRule(c *gin.Context) { handle(c, h.updateAlertRule) }
 
+// UpdateAlertRuleOverrides replaces an alert rule's overrides, a built-in one's too.
+func (h *Handler) UpdateAlertRuleOverrides(c *gin.Context) { handle(c, h.updateAlertRuleOverrides) }
+
 // DeleteAlertRule deletes an alert rule.
 func (h *Handler) DeleteAlertRule(c *gin.Context) { handle(c, h.deleteAlertRule) }
 
 // ValidateAlertRule checks a rule as creating it would, without creating it.
 func (h *Handler) ValidateAlertRule(c *gin.Context) { handle(c, h.validateAlertRule) }
 
-// listAlertRule pages the rules by name, filtered by type, severity and disabled.
+// listAlertRule pages the rules by name, filtered by type, severity, disabled and builtin.
 func (h *Handler) listAlertRule(c *gin.Context) (interface{}, error) {
 	if err := h.requireSystemAdminRead(c); err != nil {
 		return nil, err
@@ -117,13 +120,13 @@ func (h *Handler) listAlertRule(c *gin.Context) (interface{}, error) {
 	if err != nil {
 		return nil, err
 	}
-	var disabled *bool
-	if s := c.Query("disabled"); s != "" {
-		b, err := strconv.ParseBool(s)
-		if err != nil {
-			return nil, commonerrors.NewBadRequest(fmt.Sprintf("disabled %q is not a bool", s))
-		}
-		disabled = &b
+	disabled, err := queryBool(c, "disabled")
+	if err != nil {
+		return nil, err
+	}
+	builtin, err := queryBool(c, "builtin")
+	if err != nil {
+		return nil, err
 	}
 	rules := &v1.AlertRuleList{}
 	if err := h.List(c.Request.Context(), rules); err != nil {
@@ -135,7 +138,7 @@ func (h *Handler) listAlertRule(c *gin.Context) (interface{}, error) {
 		r := &rules.Items[i]
 		if (c.Query("type") != "" && string(r.Spec.Type) != c.Query("type")) ||
 			(c.Query("severity") != "" && string(r.Spec.Severity) != c.Query("severity")) ||
-			(disabled != nil && r.Spec.Disabled != *disabled) {
+			(disabled != nil && r.Spec.Disabled != *disabled) || (builtin != nil && isBuiltin(r) != *builtin) {
 			continue
 		}
 		items = append(items, cvtToAlertRuleItem(r))
@@ -167,12 +170,16 @@ func (h *Handler) createAlertRule(c *gin.Context) (interface{}, error) {
 		klog.ErrorS(err, "failed to parse request", "body", string(body))
 		return nil, err
 	}
-	rule := &v1.AlertRule{ObjectMeta: metav1.ObjectMeta{Name: req.Name}}
-	if err := applyAlertRuleSpec(rule, req); err != nil {
-		return nil, err
+	if req.Name == "" {
+		return nil, fieldErrors(apiutils.FieldError{Field: "name", Message: "name is required"})
 	}
+	spec, wrong := alertRuleSpecOf(req)
+	if len(wrong) > 0 {
+		return nil, fieldErrors(wrong...)
+	}
+	rule := &v1.AlertRule{ObjectMeta: metav1.ObjectMeta{Name: req.Name}, Spec: *spec}
 	if err := h.Create(c.Request.Context(), rule); err != nil {
-		return nil, err
+		return nil, withFields(err)
 	}
 	return cvtToAlertRuleItem(rule), nil
 }
@@ -196,15 +203,49 @@ func (h *Handler) updateAlertRule(c *gin.Context) (interface{}, error) {
 	if err := h.Get(c.Request.Context(), client.ObjectKey{Name: name}, rule); err != nil {
 		return nil, notFound(err, v1.AlertRuleKind, name)
 	}
-	req.Name = name
-	if err := applyAlertRuleSpec(rule, req); err != nil {
-		return nil, err
+	if isBuiltin(rule) {
+		return nil, commonerrors.NewBadRequest(fmt.Sprintf("rule %s is built in: only its overrides can be changed", name))
+	}
+	spec, wrong := alertRuleSpecOf(req)
+	if len(wrong) > 0 {
+		return nil, fieldErrors(wrong...)
+	}
+	if req.Overrides == nil {
+		spec.Overrides = rule.Spec.Overrides
 	}
 	if req.Generation != 0 && req.Generation != rule.Generation {
 		return nil, commonerrors.NewConflict(fmt.Sprintf("rule %s changed since it was read", name))
 	}
+	rule.Spec = *spec
 	if err := h.Update(c.Request.Context(), rule); err != nil {
+		return nil, withFields(err)
+	}
+	return cvtToAlertRuleItem(rule), nil
+}
+
+// updateAlertRuleOverrides replaces the overrides of a rule, a built-in one's too.
+func (h *Handler) updateAlertRuleOverrides(c *gin.Context) (interface{}, error) {
+	if err := h.requireSystemAdmin(c); err != nil {
 		return nil, err
+	}
+	req := &view.AlertRuleOverridesRequest{}
+	if body, err := apiutils.ParseRequestBody(c.Request, req); err != nil {
+		klog.ErrorS(err, "failed to parse request", "body", string(body))
+		return nil, err
+	}
+	name := c.GetString(common.Name)
+	rule := &v1.AlertRule{}
+	if err := h.Get(c.Request.Context(), client.ObjectKey{Name: name}, rule); err != nil {
+		return nil, notFound(err, v1.AlertRuleKind, name)
+	}
+	p := &fieldParser{}
+	overrides := p.alertOverrides(req.Overrides)
+	if len(p.errs) > 0 {
+		return nil, fieldErrors(p.errs...)
+	}
+	rule.Spec.Overrides = overrides
+	if err := h.Update(c.Request.Context(), rule); err != nil {
+		return nil, withFields(err)
 	}
 	return cvtToAlertRuleItem(rule), nil
 }
@@ -215,10 +256,14 @@ func (h *Handler) deleteAlertRule(c *gin.Context) (interface{}, error) {
 		return nil, err
 	}
 	name := c.GetString(common.Name)
-	if err := h.Delete(c.Request.Context(), &v1.AlertRule{ObjectMeta: metav1.ObjectMeta{Name: name}}); err != nil {
+	rule := &v1.AlertRule{}
+	if err := h.Get(c.Request.Context(), client.ObjectKey{Name: name}, rule); err != nil {
 		return nil, notFound(err, v1.AlertRuleKind, name)
 	}
-	return nil, nil
+	if isBuiltin(rule) {
+		return nil, commonerrors.NewBadRequest(fmt.Sprintf("rule %s is built in and cannot be deleted; an override can disable it", name))
+	}
+	return nil, client.IgnoreNotFound(h.Delete(c.Request.Context(), rule))
 }
 
 // validateAlertRule creates the rule with a dry run, so the webhook and the CRD's rules check it exactly as they
@@ -232,25 +277,25 @@ func (h *Handler) validateAlertRule(c *gin.Context) (interface{}, error) {
 		klog.ErrorS(err, "failed to parse request", "body", string(body))
 		return nil, err
 	}
-	resp := &view.ValidateAlertRuleResponse{Valid: true, Errors: []string{}}
-	fail := func(err error) {
-		resp.Valid = false
-		resp.Errors = append(resp.Errors, err.Error())
+	resp := &view.ValidateAlertRuleResponse{Valid: true, Errors: []string{}, FieldErrors: []apiutils.FieldError{}}
+	fail := func(wrong ...apiutils.FieldError) {
+		for _, w := range wrong {
+			resp.Valid = false
+			resp.Errors = append(resp.Errors, w.Message)
+			resp.FieldErrors = append(resp.FieldErrors, w)
+		}
 	}
 	// The name may be taken, or left out while the rule is being written: the dry run uses one of its own.
 	name := "validate-" + randomSuffix()
-	rule := &v1.AlertRule{ObjectMeta: metav1.ObjectMeta{Name: name}}
-	spec := req.AlertRuleSpec
-	spec.Name = name
-	if err := applyAlertRuleSpec(rule, &spec); err != nil {
-		fail(err)
-	} else if err := h.Create(c.Request.Context(), rule, client.DryRunAll); err != nil {
-		fail(fmt.Errorf("%s", strings.ReplaceAll(apiErrorMessage(err), name, "the rule")))
+	if spec, wrong := alertRuleSpecOf(&req.AlertRuleSpec); len(wrong) > 0 {
+		fail(wrong...)
+	} else if err := h.Create(c.Request.Context(), &v1.AlertRule{ObjectMeta: metav1.ObjectMeta{Name: name}, Spec: *spec}, client.DryRunAll); err != nil {
+		fail(fieldOf(strings.ReplaceAll(apiErrorMessage(err), name, "the rule")))
 	}
 	if req.Sample != nil && req.Log != nil && req.Log.Pattern != "" {
 		matched, err := logPatternMatches(req.Log, *req.Sample)
 		if err != nil {
-			fail(err)
+			fail(apiutils.FieldError{Field: "log.pattern", Message: err.Error()})
 		} else {
 			resp.SampleMatched = &matched
 		}
@@ -286,42 +331,39 @@ func logPatternMatches(rule *view.AlertRuleLog, sample string) (bool, error) {
 	return strings.Contains(strings.ToLower(sample), strings.ToLower(rule.Pattern)), nil
 }
 
-// applyAlertRuleSpec writes a request into the rule's spec, replacing it.
-func applyAlertRuleSpec(rule *v1.AlertRule, req *view.AlertRuleSpec) error {
-	if req.Name == "" {
-		return commonerrors.NewBadRequest("name is required")
-	}
-	spec := v1.AlertRuleSpec{
-		Type: req.Type, Clusters: req.Clusters, Severity: req.Severity, Subject: req.Subject,
+// alertRuleSpecOf is the spec a request asks for, and the fields of it that cannot be read.
+func alertRuleSpecOf(req *view.AlertRuleSpec) (*v1.AlertRuleSpec, []apiutils.FieldError) {
+	p := &fieldParser{}
+	spec := &v1.AlertRuleSpec{
+		Type: req.Type, Description: req.Description, Clusters: req.Clusters, Severity: req.Severity, Workloads: req.Workloads, Subject: req.Subject,
 		Labels: req.Labels, Annotations: req.Annotations, Notification: req.Notification, Disabled: req.Disabled,
 	}
 	if m := req.Metric; m != nil {
-		spec.Metric = &v1.MetricRule{Expr: m.Expr}
-		for field, s := range map[string]string{"metric.for": m.For, "metric.keepFiringFor": m.KeepFiringFor} {
-			if s == "" {
-				continue
-			}
-			d, err := time.ParseDuration(s)
-			if err != nil {
-				return commonerrors.NewBadRequest(fmt.Sprintf("%s %q is not a duration", field, s))
-			}
-			if field == "metric.for" {
-				spec.Metric.For = &metav1.Duration{Duration: d}
-			} else {
-				spec.Metric.KeepFiringFor = &metav1.Duration{Duration: d}
-			}
-		}
+		spec.Metric = &v1.MetricRule{Expr: m.Expr, For: p.duration("metric.for", m.For), KeepFiringFor: p.duration("metric.keepFiringFor", m.KeepFiringFor)}
 	}
 	if l := req.Log; l != nil {
-		window, err := time.ParseDuration(l.Window)
-		if err != nil {
-			return commonerrors.NewBadRequest(fmt.Sprintf("log.window %q is not a duration", l.Window))
-		}
 		spec.Log = &v1.LogRule{Source: l.Source, Pattern: l.Pattern, PatternType: l.PatternType, TargetField: l.TargetField,
-			Threshold: l.Threshold, Window: metav1.Duration{Duration: window}}
+			Threshold: l.Threshold, Window: p.window("log.window", l.Window)}
 	}
-	rule.Spec = spec
-	return nil
+	if o := req.Outcome; o != nil {
+		spec.Outcome = &v1.OutcomeRule{Causes: o.Causes, Window: p.window("outcome.window", o.Window), Threshold: o.Threshold}
+		if o.Ratio != nil {
+			spec.Outcome.Ratio = strconv.FormatFloat(*o.Ratio, 'f', -1, 64)
+		}
+	}
+	if req.Overrides != nil {
+		spec.Overrides = p.alertOverrides(*req.Overrides)
+	}
+	return spec, p.errs
+}
+
+func (p *fieldParser) alertOverrides(in []view.AlertRuleOverride) []v1.AlertRuleOverride {
+	var out []v1.AlertRuleOverride
+	for i, o := range in {
+		out = append(out, v1.AlertRuleOverride{Clusters: o.Clusters, Disabled: o.Disabled, Severity: o.Severity, Threshold: o.Threshold, Channels: o.Channels,
+			For: p.duration(fmt.Sprintf("overrides[%d].for", i), o.For)})
+	}
+	return out
 }
 
 // durationString is d as a short Go duration, "" when it is not set.
@@ -347,11 +389,23 @@ func shortDuration(d time.Duration) string {
 // cvtToAlertRuleItem is a rule as the API shows it, with the count of clusters it is synced to.
 func cvtToAlertRuleItem(rule *v1.AlertRule) view.AlertRuleItem {
 	s := rule.Spec
+	notification := &v1.AlertNotification{}
+	if s.Notification != nil {
+		notification = s.Notification.DeepCopy()
+	}
+	owners := s.Notification.TellsOwners()
+	notification.Owners = &owners
+	overrides := []view.AlertRuleOverride{}
+	for _, o := range s.Overrides {
+		overrides = append(overrides, view.AlertRuleOverride{Clusters: append([]string{}, o.Clusters...), Disabled: o.Disabled, Severity: o.Severity,
+			For: overrideFor(o.For), Threshold: o.Threshold, Channels: o.Channels})
+	}
 	item := view.AlertRuleItem{
-		AlertRuleSpec: view.AlertRuleSpec{Name: rule.Name, Type: s.Type, Severity: s.Severity, Clusters: s.Clusters,
-			Subject: s.Subject, Labels: s.Labels, Annotations: s.Annotations, Notification: s.Notification, Disabled: s.Disabled,
-			Generation: rule.Generation},
-		ClusterStatus: append([]v1.AlertRuleClusterStatus{}, rule.Status.Clusters...),
+		AlertRuleSpec: view.AlertRuleSpec{Name: rule.Name, Type: s.Type, Description: s.Description, Severity: s.Severity, Clusters: s.Clusters,
+			Workloads: s.Workloads, Subject: s.Subject, Labels: s.Labels, Annotations: s.Annotations, Notification: notification, Disabled: s.Disabled,
+			Overrides: &overrides, Generation: rule.Generation},
+		Builtin:       isBuiltin(rule),
+		ClusterStatus: []view.AlertRuleClusterStatus{},
 		CreationTime:  formatTime(rule.CreationTimestamp.Time),
 	}
 	if m := s.Metric; m != nil {
@@ -361,7 +415,14 @@ func cvtToAlertRuleItem(rule *v1.AlertRule) view.AlertRuleItem {
 		item.Log = &view.AlertRuleLog{Source: l.Source, Pattern: l.Pattern, PatternType: l.PatternType, TargetField: l.TargetField,
 			Threshold: l.Threshold, Window: shortDuration(l.Window.Duration)}
 	}
+	if o := s.Outcome; o != nil {
+		item.Outcome = &view.AlertRuleOutcome{Causes: o.Causes, Window: shortDuration(o.Window.Duration), Threshold: o.Threshold}
+		if ratio, err := strconv.ParseFloat(o.Ratio, 64); err == nil {
+			item.Outcome.Ratio = &ratio
+		}
+	}
 	for _, cs := range rule.Status.Clusters {
+		item.ClusterStatus = append(item.ClusterStatus, view.AlertRuleClusterStatus{AlertRuleClusterStatus: cs, HasData: cs.HasData})
 		item.ClusterCount++
 		if cs.Synced {
 			item.SyncedCount++

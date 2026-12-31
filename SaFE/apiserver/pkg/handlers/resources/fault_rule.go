@@ -285,7 +285,8 @@ func (h *Handler) getFaultRuleOptions(c *gin.Context) (interface{}, error) {
 			{Type: v1.NodeConditionGPUMissing, Statuses: []string{}}},
 		NodeChecks:    commonfaults.NodeChecks,
 		FailureCauses: []v1.FailureCause{v1.FailureNodeLost, v1.FailureNodeShutdown, v1.FailureEvicted, v1.FailurePreempted},
-		OutcomeCauses: []string{},
+		OutcomeCauses: []v1.OutcomeCause{v1.OutcomeStartFailed, v1.OutcomeCause(v1.FailureNodeLost), v1.OutcomeCause(v1.FailureNodeShutdown),
+			v1.OutcomeCause(v1.FailureEvicted), v1.OutcomeCause(v1.FailurePreempted)},
 	}
 	for source, fields := range v1.LogRuleFields {
 		out.LogSources = append(out.LogSources, view.LogSourceOption{Source: source, Fields: fields})
@@ -345,6 +346,17 @@ func (p *fieldParser) duration(field, s string) *metav1.Duration {
 	return &metav1.Duration{Duration: d}
 }
 
+// window is the duration of a window, which has to be there.
+func (p *fieldParser) window(field, s string) metav1.Duration {
+	if s == "" {
+		p.errs = append(p.errs, apiutils.FieldError{Field: field, Message: field + " is required"})
+	}
+	if d := p.duration(field, s); d != nil {
+		return *d
+	}
+	return metav1.Duration{}
+}
+
 func (p *fieldParser) overrides(in []view.FaultRuleOverride) []v1.FaultRuleOverride {
 	var out []v1.FaultRuleOverride
 	for i, o := range in {
@@ -370,10 +382,8 @@ func faultRuleSpecOf(req *view.FaultRuleSpec) (*v1.FaultRuleSpec, []apiutils.Fie
 			x.Metric = &v1.MetricRule{Expr: m.Expr, For: p.duration(at+".metric.for", m.For), KeepFiringFor: p.duration(at+".metric.keepFiringFor", m.KeepFiringFor)}
 		}
 		if l := s.Log; l != nil {
-			x.Log = &v1.LogRule{Source: l.Source, Pattern: l.Pattern, PatternType: l.PatternType, TargetField: l.TargetField, Threshold: l.Threshold}
-			if w := p.duration(at+".log.window", l.Window); w != nil {
-				x.Log.Window = *w
-			}
+			x.Log = &v1.LogRule{Source: l.Source, Pattern: l.Pattern, PatternType: l.PatternType, TargetField: l.TargetField, Threshold: l.Threshold,
+				Window: p.window(at+".log.window", l.Window)}
 		}
 		if n := s.NodeCondition; n != nil {
 			x.NodeCondition = &v1.NodeConditionSource{Type: n.Type, Status: n.Status, Check: n.Check, For: p.duration(at+".nodeCondition.for", n.For)}
@@ -424,7 +434,7 @@ func (h *Handler) faultRuleItems(ctx context.Context, rules ...*v1.FaultRule) ([
 			ClusterStatus: []view.FaultRuleClusterStatus{}, SignalsWithoutSubject: int(r.Status.SignalsWithoutSubject), FaultsNotRecorded: int(r.Status.FaultsNotRecorded), OpenFaults: open[r.Name],
 			IsolatedNodes: len(isolated[r.Name])}
 		for _, s := range r.Status.Clusters {
-			item.ClusterStatus = append(item.ClusterStatus, view.FaultRuleClusterStatus{Name: s.Name, Synced: s.Synced, Message: s.Message})
+			item.ClusterStatus = append(item.ClusterStatus, view.FaultRuleClusterStatus{Name: s.Name, Synced: s.Synced, Message: s.Message, HasData: s.HasData})
 		}
 		items = append(items, item)
 	}

@@ -49,6 +49,20 @@ func ClaimedIds(rules []v1.FaultRule, cluster *v1.Cluster) map[string]bool {
 	return out
 }
 
+// KindsOf are the kinds of the workloads a rule limited to w is about, sorted; nil when it is not limited.
+func KindsOf(w *v1.RuleWorkloads) []string {
+	if w == nil || len(w.Scopes) == 0 && len(w.Kinds) == 0 {
+		return nil
+	}
+	var out []string
+	for _, kind := range policy.Kinds() {
+		if MatchesWorkload(w, kind) {
+			out = append(out, kind)
+		}
+	}
+	return out
+}
+
 // MatchesWorkload reports whether a rule limited to w is about workloads of a kind: every kind when it is not limited.
 func MatchesWorkload(w *v1.RuleWorkloads, kind string) bool {
 	if w == nil || len(w.Scopes) == 0 && len(w.Kinds) == 0 {

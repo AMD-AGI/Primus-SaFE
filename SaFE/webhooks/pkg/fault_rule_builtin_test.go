@@ -32,7 +32,7 @@ func TestTheBuiltinFaultRulesAreValid(t *testing.T) {
 	}
 	assert.NilError(t, yaml.UnmarshalStrict(raw, &rules))
 	assert.Equal(t, len(rules), 10)
-	validate := faultRuleCRDValidate(t)
+	validate := crdValidate(t, "faultrules")
 	v := &FaultRuleValidator{Client: alertClient(t), decoder: newDecoder(t)}
 	ids := map[string]string{}
 	for _, r := range rules {

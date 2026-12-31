@@ -7,9 +7,12 @@ package resource
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"regexp"
 	"slices"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -49,6 +52,8 @@ const (
 // is first written to it. A disabled rule, or a cluster the selector no longer picks, has its rendering removed.
 type AlertRuleController struct {
 	client.Client
+	// hasMetric reports whether the metrics store of a cluster has series of one of names; nil asks none.
+	hasMetric func(ctx context.Context, d dataPlane, names []string) (bool, error)
 	// view wraps a new rule of the kind this instance renders; AlertRule when nil.
 	view func() clusterRule
 	// reader reads the rules from the API server rather than the cache, whose status may lag a patch of the last
@@ -71,7 +76,7 @@ type clusterWrite struct {
 
 // SetupAlertRuleController registers the AlertRuleController with the manager.
 func SetupAlertRuleController(mgr manager.Manager) error {
-	r := &AlertRuleController{Client: mgr.GetClient(), reader: mgr.GetAPIReader(),
+	r := &AlertRuleController{Client: mgr.GetClient(), hasMetric: queryHasMetric, reader: mgr.GetAPIReader(),
 		clients: factoryClients(commonutils.NewObjectManagerSingleton())}
 	return ctrlruntime.NewControllerManagedBy(mgr).
 		For(&v1.AlertRule{}, builder.WithPredicates(predicate.GenerationChangedPredicate{})).
@@ -81,7 +86,7 @@ func SetupAlertRuleController(mgr manager.Manager) error {
 
 // SetupFaultRuleController registers the controller that renders the metric and log signals of the FaultRules.
 func SetupFaultRuleController(mgr manager.Manager) error {
-	r := &AlertRuleController{Client: mgr.GetClient(), reader: mgr.GetAPIReader(), view: newFaultRuleView,
+	r := &AlertRuleController{Client: mgr.GetClient(), hasMetric: queryHasMetric, reader: mgr.GetAPIReader(), view: newFaultRuleView,
 		clients: factoryClients(commonutils.NewObjectManagerSingleton())}
 	return ctrlruntime.NewControllerManagedBy(mgr).
 		For(&v1.FaultRule{}, builder.WithPredicates(predicate.GenerationChangedPredicate{})).
@@ -232,18 +237,64 @@ func (r *AlertRuleController) reconcileRule(ctx context.Context, rule clusterRul
 				pending = true
 			}
 		} else if d, ok := planes[status.Name]; ok {
-			if prev := previous[status.Name]; prev.Synced && r.upToDate(rule, status.Name) {
+			prev := previous[status.Name]
+			status.HasData = prev.HasData
+			if prev.Synced && r.upToDate(rule, status.Name) {
 				status.Synced = true
 			} else if err := r.write(ctx, d, rule, status.Name); err != nil {
 				status.Message, pending = clusterMessage(err), true
 			} else {
 				status.Synced = true
+				status.HasData = r.lookForData(ctx, d, rule, status.Name)
 			}
 		}
 		out = append(out, status)
 	}
 	*rule.clusters() = out
 	return pending, nil
+}
+
+// lookForData reports whether a cluster has data for the rule, asked each time the rule is written, which is every
+// alertRuleResync; nil when the rule reads no metric or the store does not answer.
+func (r *AlertRuleController) lookForData(ctx context.Context, d dataPlane, rule clusterRule, cluster string) *bool {
+	names := rule.metrics()
+	if r.hasMetric == nil || len(names) == 0 {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, alertRuleClusterTimeout)
+	defer cancel()
+	has, err := r.hasMetric(ctx, d, names)
+	if err != nil {
+		klog.V(2).Infof("[alertrule] ask cluster %s for the metrics of %s: %v", cluster, rule.object().GetName(), err)
+		return nil
+	}
+	return &has
+}
+
+// metricsStorePath is the query API of the data plane's metrics store, through the service proxy.
+const metricsStorePath = "/api/v1/namespaces/" + v1.AlertNamespace + "/services/vmselect-dataplane:8481/proxy/select/0/prometheus/api/v1/query"
+
+// queryHasMetric asks the metrics store for a series of the last hour.
+func queryHasMetric(ctx context.Context, d dataPlane, names []string) (bool, error) {
+	quoted := make([]string, 0, len(names))
+	for _, n := range names {
+		quoted = append(quoted, regexp.QuoteMeta(n))
+	}
+	query := fmt.Sprintf("count(last_over_time({__name__=~%q}[1h]))", strings.Join(quoted, "|"))
+	raw, err := d.kube.CoreV1().RESTClient().Get().AbsPath(metricsStorePath).Param("query", query).DoRaw(ctx)
+	if err != nil {
+		return false, err
+	}
+	var out struct {
+		Status string `json:"status"`
+		Data   struct {
+			Result []json.RawMessage `json:"result"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(raw, &out); err != nil || out.Status != "success" {
+		return false, fmt.Errorf("the metrics store answers %q: %v", out.Status, err)
+	}
+	return len(out.Data.Result) > 0, nil
 }
 
 // recordOnly is the status that records every cluster of statuses as written while keeping the earlier result of

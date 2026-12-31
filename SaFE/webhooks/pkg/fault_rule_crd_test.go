@@ -24,11 +24,11 @@ import (
 	"sigs.k8s.io/yaml"
 )
 
-// faultRuleCRDValidate builds, from the CRD in the chart, the checks the API server applies to a FaultRule: the schema,
+// crdValidate builds, from a CRD in the chart, the checks the API server applies to an object of it: the schema,
 // the list types and the CEL rules. The CRD itself is checked as on its creation, the cost of its rules included.
-func faultRuleCRDValidate(t *testing.T) func(string) field.ErrorList {
+func crdValidate(t *testing.T, plural string) func(string) field.ErrorList {
 	t.Helper()
-	raw, err := os.ReadFile("../../charts/primus-safe/crds/amd.com_faultrules.yaml")
+	raw, err := os.ReadFile("../../charts/primus-safe/crds/amd.com_" + plural + ".yaml")
 	assert.NilError(t, err)
 	crd := &apiextensionsv1.CustomResourceDefinition{}
 	assert.NilError(t, yaml.Unmarshal(raw, crd))
@@ -59,7 +59,7 @@ func faultRuleCRDValidate(t *testing.T) func(string) field.ErrorList {
 }
 
 func TestFaultRuleCRD(t *testing.T) {
-	validate := faultRuleCRDValidate(t)
+	validate := crdValidate(t, "faultrules")
 	rule := func(name, sources string) string {
 		return `
 apiVersion: amd.com/v1
@@ -84,6 +84,41 @@ spec:
 		"another action":                 {rule("r", `[{name: a, metric: {expr: up}, action: reboot}]`), "action"},
 		"a name of 46 characters":        {rule("a234567890123456789012345678901234567890123456", `[{name: a, metric: {expr: up}}]`), "at most 45 characters"},
 		"a name with a dot":              {rule("a.b", `[{name: a, metric: {expr: up}}]`), "DNS label"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			errs := validate(tc.doc)
+			if tc.want == "" {
+				assert.NilError(t, errs.ToAggregate())
+				return
+			}
+			assert.ErrorContains(t, errs.ToAggregate(), tc.want)
+		})
+	}
+}
+
+func TestAlertRuleCRD(t *testing.T) {
+	validate := crdValidate(t, "alertrules")
+	rule := func(spec string) string {
+		return `
+apiVersion: amd.com/v1
+kind: AlertRule
+metadata: {name: r}
+spec: {severity: critical, clusters: {selector: {}}, ` + spec + `}`
+	}
+	outcome := func(o string) string { return rule(`type: outcome, outcome: {` + o + `}`) }
+	for name, tc := range map[string]struct{ doc, want string }{
+		"metric": {rule(`type: metric, metric: {expr: up}, workloads: {scopes: [Train]}, notification: {owners: false},
+  overrides: [{clusters: [c1], for: 2h, severity: info, channels: [ops]}, {disabled: true}]`), ""},
+		"outcome":                 {outcome(`causes: [start_failed, node_lost], window: 10m, threshold: 10, ratio: "0.5"`), ""},
+		"outcome without a share": {outcome(`causes: [evicted], window: 10m, threshold: 1`), ""},
+		"a block of another type": {rule(`type: outcome, metric: {expr: up}`), "the block of its type"},
+		"two blocks":              {rule(`type: metric, metric: {expr: up}, outcome: {causes: [evicted], window: 1m, threshold: 1}`), "the block of its type"},
+		"no block":                {rule(`type: log`), "the block of its type"},
+		"another cause":           {outcome(`causes: [bored], window: 10m, threshold: 1`), "causes"},
+		"no cause":                {outcome(`causes: [], window: 10m, threshold: 1`), "causes"},
+		"a share above 1":         {outcome(`causes: [evicted], window: 10m, threshold: 1, ratio: "1.5"`), "ratio"},
+		"no threshold":            {outcome(`causes: [evicted], window: 10m, threshold: 0`), "threshold"},
+		"a cluster twice":         {rule(`type: metric, metric: {expr: up}, overrides: [{clusters: [c1, c1]}]`), "Duplicate value"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			errs := validate(tc.doc)

@@ -13,7 +13,6 @@ import (
 	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/klog/v2"
 
 	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
@@ -56,9 +55,9 @@ type pendingGroup struct {
 // groupKey is the group of an alert's notification to a target; "" when it is sent on its own. Firing and resolved
 // alerts are kept apart, since the state is what the reader acts on, and so are targets whose recipients or Secret
 // differ, as a resolved's target is the one stored with its firing. A webhook's consumer reads one alert's fields,
-// so its notifications are not gathered.
+// so its notifications are not gathered; nor are those to the owner of a workload, who acts on each.
 func groupKey(cluster string, alert *v1.Alert, t target) string {
-	if t.channelType == v1.NotificationChannelWebhook {
+	if t.channelType == v1.NotificationChannelWebhook || t.channel == "" {
 		return ""
 	}
 	st := alert.Status
@@ -184,7 +183,7 @@ func (d *Dispatcher) flush(ctx context.Context, all bool) {
 }
 
 // flushView is what one flush checks the gathered notifications against, each read once: the silences in effect,
-// and per cluster its lister and the nodes a critical alert fires on.
+// and per cluster its lister and its broken nodes.
 type flushView struct {
 	d        *Dispatcher
 	now      time.Time
@@ -196,8 +195,10 @@ type flushView struct {
 
 // clusterView is a cluster's part of a flushView; lister is nil when the cluster is not watched.
 type clusterView struct {
-	lister   amdlisters.AlertNamespaceLister
-	critical map[string]bool
+	lister amdlisters.AlertNamespaceLister
+	read   bool
+	broken *brokenNodes
+	err    error
 }
 
 // activeSilences are the silences in effect at the flush, read at the first call.
@@ -222,21 +223,19 @@ func (v *flushView) cluster(name string) *clusterView {
 	return c
 }
 
-// criticalNodes are the nodes a critical alert of the cluster fires on, listed at the first call; none when the
-// list fails.
-func (c *clusterView) criticalNodes() map[string]bool {
-	if c.critical == nil {
-		c.critical = map[string]bool{}
-		if all, err := c.lister.List(labels.Everything()); err == nil {
-			c.critical = criticalNodes(all)
-		}
+// brokenNodes are the broken nodes of a cluster, read at the first call.
+func (v *flushView) brokenNodes(ctx context.Context, name string) (*brokenNodes, error) {
+	c := v.cluster(name)
+	if !c.read {
+		c.broken, c.err = v.d.brokenNodes(ctx, name, c.lister)
+		c.read = true
 	}
-	return c.critical
+	return c.broken, c.err
 }
 
 // stillDue reports whether a gathered notification is still to be sent at the flush, so the wait also catches what
-// changed meanwhile: a firing whose Alert object is gone, a silence that began, and, for a firing, a node's critical
-// alert that inhibits it. A firing that resolved or fired again meanwhile is still sent, so its resolved, which
+// changed meanwhile: a firing whose Alert object is gone, a silence that began, and, for a firing, its node
+// breaking, which holds it back. A firing that resolved or fired again meanwhile is still sent, so its resolved, which
 // goes where the firing went, follows it. One left out is not marked submitted, so a resync looks at it again. An
 // alert whose cluster is not watched, as when the dispatcher stops, is sent as gathered.
 func (d *Dispatcher) stillDue(ctx context.Context, m member, view *flushView) bool {
@@ -255,7 +254,15 @@ func (d *Dispatcher) stillDue(ctx context.Context, m member, view *flushView) bo
 	if silences, err := view.activeSilences(ctx); err == nil && silencedBy(silences, alertLabels(m.key.cluster, alert)) {
 		return false
 	}
-	return !firing || !d.cfg.Inhibit || !inhibitable(alert) || !c.criticalNodes()[nodeOf(alert)]
+	if !firing || !d.cfg.Inhibit || !inhibitable(alert) {
+		return true
+	}
+	broken, err := view.brokenNodes(ctx, m.key.cluster)
+	if err != nil {
+		return true
+	}
+	held, err := d.heldBackBy(ctx, alert, broken)
+	return err != nil || !held
 }
 
 // send stores the notification of a group's members to its target. One member is its alert's own notification. More

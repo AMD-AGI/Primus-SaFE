@@ -7,6 +7,7 @@ package resources
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sort"
 
@@ -49,8 +50,8 @@ func (h *Handler) templateReferences(ctx context.Context, name string) ([]string
 	if err := h.List(ctx, channels); err != nil {
 		return nil, err
 	}
-	rules := &v1.AlertRuleList{}
-	if err := h.List(ctx, rules); err != nil {
+	rules, faultRules := &v1.AlertRuleList{}, &v1.FaultRuleList{}
+	if err := errors.Join(h.List(ctx, rules), h.List(ctx, faultRules)); err != nil {
 		return nil, err
 	}
 	refs := []string{}
@@ -62,6 +63,11 @@ func (h *Handler) templateReferences(ctx context.Context, name string) ([]string
 	for i := range rules.Items {
 		if n := rules.Items[i].Spec.Notification; n != nil && n.Template == name {
 			refs = append(refs, rules.Items[i].Name)
+		}
+	}
+	for i := range faultRules.Items {
+		if n := faultRules.Items[i].Spec.Notification; n != nil && n.Template == name {
+			refs = append(refs, faultRules.Items[i].Name)
 		}
 	}
 	sort.Strings(refs)

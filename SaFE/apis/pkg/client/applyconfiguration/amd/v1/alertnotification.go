@@ -19,6 +19,9 @@ type AlertNotificationApplyConfiguration struct {
 	// Template is the NotificationTemplate used instead of each channel's own. Every channel of the rule must be of
 	// the template's channel type.
 	Template *string `json:"template,omitempty"`
+	// Owners is whether the owner of the workload an alert is about, or the managers of its workspace, are told besides
+	// the channels: true when left out.
+	Owners *bool `json:"owners,omitempty"`
 }
 
 // AlertNotificationApplyConfiguration constructs a declarative configuration of the AlertNotification type for use with
@@ -42,5 +45,13 @@ func (b *AlertNotificationApplyConfiguration) WithChannels(values ...string) *Al
 // If called multiple times, the Template field is set to the value of the last call.
 func (b *AlertNotificationApplyConfiguration) WithTemplate(value string) *AlertNotificationApplyConfiguration {
 	b.Template = &value
+	return b
+}
+
+// WithOwners sets the Owners field in the declarative configuration to the given value
+// and returns the receiver, so that objects can be built by chaining "With" function invocations.
+// If called multiple times, the Owners field is set to the value of the last call.
+func (b *AlertNotificationApplyConfiguration) WithOwners(value bool) *AlertNotificationApplyConfiguration {
+	b.Owners = &value
 	return b
 }

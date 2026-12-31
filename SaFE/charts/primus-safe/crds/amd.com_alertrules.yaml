@@ -132,6 +132,9 @@ spec:
                 x-kubernetes-validations:
                 - message: set exactly one of names and selector
                   rule: has(self.names) != has(self.selector)
+              description:
+                maxLength: 512
+                type: string
               disabled:
                 description: Disabled rules are not rendered into the data planes;
                   their alerts stop.
@@ -224,12 +227,94 @@ spec:
                       type: string
                     type: array
                     x-kubernetes-list-type: set
+                  owners:
+                    description: |-
+                      Owners is whether the owner of the workload an alert is about, or the managers of its workspace, are told besides
+                      the channels: true when left out.
+                    type: boolean
                   template:
                     description: |-
                       Template is the NotificationTemplate used instead of each channel's own. Every channel of the rule must be of
                       the template's channel type.
                     type: string
                 type: object
+              outcome:
+                description: |-
+                  OutcomeRule raises an alert for each workspace in which, within Window, at least Threshold workloads ended for one of
+                  Causes, and more than Ratio of those that ended.
+                properties:
+                  causes:
+                    items:
+                      description: |-
+                        OutcomeCause is why a workload ended, for an outcome rule: a cause of the platform's (FailureCause), or start_failed, a
+                        failure before any pod of it started.
+                      enum:
+                      - start_failed
+                      - node_lost
+                      - node_shutdown
+                      - evicted
+                      - preempted
+                      type: string
+                    minItems: 1
+                    type: array
+                    x-kubernetes-list-type: set
+                  ratio:
+                    description: Ratio, from 0 to 1, is a decimal in a string, for
+                      example "0.5"; without it the share does not matter.
+                    pattern: ^(0(\.[0-9]{1,4})?|1(\.0{1,4})?)$
+                    type: string
+                  threshold:
+                    format: int32
+                    minimum: 1
+                    type: integer
+                  window:
+                    description: Window is at most 24 hours. What ended before the
+                      job-manager last started is not counted.
+                    type: string
+                required:
+                - causes
+                - threshold
+                - window
+                type: object
+              overrides:
+                description: Overrides are local changes for some clusters. An upgrade
+                  of the chart does not touch them.
+                items:
+                  description: AlertRuleOverride changes a rule on some clusters.
+                    What it leaves out stays as the rule has it.
+                  properties:
+                    channels:
+                      items:
+                        type: string
+                      type: array
+                      x-kubernetes-list-type: set
+                    clusters:
+                      description: Clusters are the clusters it applies to, every
+                        selected one when empty.
+                      items:
+                        type: string
+                      type: array
+                      x-kubernetes-list-type: set
+                    disabled:
+                      type: boolean
+                    for:
+                      description: For is a metric rule's.
+                      type: string
+                    severity:
+                      description: AlertSeverity is how severe an alert is.
+                      enum:
+                      - info
+                      - warning
+                      - critical
+                      type: string
+                    threshold:
+                      description: Threshold is a log or an outcome rule's.
+                      format: int32
+                      minimum: 1
+                      type: integer
+                  type: object
+                maxItems: 32
+                type: array
               severity:
                 description: AlertSeverity is how severe an alert is.
                 enum:
@@ -256,21 +341,45 @@ spec:
               type:
                 description: |-
                   AlertRuleType says how a rule is evaluated: a metric rule by vmalert on the data plane, a log rule by
-                  dataplane-api's log rule module.
+                  dataplane-api's log rule module, an outcome rule, which counts how workloads end, by the job-manager.
                 enum:
                 - metric
                 - log
+                - outcome
                 type: string
+              workloads:
+                description: |-
+                  Workloads limits a metric or an outcome rule to some types of workloads. The platform adds it to every workload_*
+                  series of the expression, which has to have one.
+                properties:
+                  kinds:
+                    items:
+                      type: string
+                    type: array
+                    x-kubernetes-list-type: set
+                  scopes:
+                    items:
+                      enum:
+                      - Train
+                      - Infer
+                      - Authoring
+                      - CICD
+                      - Ray
+                      - Sandbox
+                      type: string
+                    type: array
+                    x-kubernetes-list-type: set
+                type: object
             required:
             - clusters
             - severity
             - type
             type: object
             x-kubernetes-validations:
-            - message: a metric rule has a metric block and no log block, a log rule
-                a log block and no metric block
-              rule: 'self.type == ''metric'' ? (has(self.metric) && !has(self.log))
-                : (has(self.log) && !has(self.metric))'
+            - message: a rule has the block of its type, metric, log or outcome, and
+                no other
+              rule: has(self.metric) == (self.type == 'metric') && has(self.log) ==
+                (self.type == 'log') && has(self.outcome) == (self.type == 'outcome')
           status:
             properties:
               clusters:
@@ -278,6 +387,11 @@ spec:
                   selected cluster.
                 items:
                   properties:
+                    hasData:
+                      description: |-
+                        HasData is whether the metrics store of the cluster has a series of the rule's metrics; left out while it is not
+                        known, as for a rule without a metric.
+                      type: boolean
                     message:
                       description: Message says why the rule is not synced.
                       type: string

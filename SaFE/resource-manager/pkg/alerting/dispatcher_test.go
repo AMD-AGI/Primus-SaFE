@@ -489,10 +489,12 @@ func testDispatchInhibits(t *testing.T, wait time.Duration) {
 	other := alertObj("alert-gpu2", "gpu-ecc", v1.AlertStateFiring, func(s *v1.AlertStatus) { s.Labels = map[string]string{"node": "node-01", "entity_scope": "gpu"} })
 	require.NoError(t, dispatchFlushed(d, other, lister(nodeDown, other)))
 	assert.Len(t, db.deliveries(t), 2)
-	assert.False(t, inhibited(alertObj("alert-x", "r", v1.AlertStateFiring, func(s *v1.AlertStatus) {
+	held, err := d.inhibited(context.Background(), "c1", alertObj("alert-x", "r", v1.AlertStateFiring, func(s *v1.AlertStatus) {
 		s.Labels = map[string]string{"entity_scope": "gpu"}
 		s.Subject = v1.AlertSubject{}
-	}), lister(nodeDown)), "an alert on no node")
+	}), lister(nodeDown))
+	require.NoError(t, err)
+	assert.False(t, held, "an alert on no node")
 }
 
 // An alert of no rule goes to the default channels; a channel that is disabled or does not exist is skipped, and a
@@ -556,6 +558,7 @@ func testDispatchSendsWorkloadRecipients(t *testing.T, wait time.Duration) {
 		user("carol", "carol@example.com", false))
 	d.cfg.WorkloadRecipients, d.cfg.GroupWait = true, wait
 	a := alertObj("alert-w", "oom", v1.AlertStateFiring, func(s *v1.AlertStatus) {
+		s.Severity = "warning"
 		s.Subject = v1.AlertSubject{Kind: v1.AlertSubjectWorkload, SafeUID: "u-1", ID: "train-x7k2p", Namespace: "team-a"}
 		s.Labels = map[string]string{"workload": "u-1", "entity_scope": "workload"}
 	})
@@ -753,4 +756,70 @@ func TestFactoryClients(t *testing.T) {
 	assert.NotNil(t, key)
 	_, err = build()
 	assert.ErrorContains(t, err, "no REST config")
+}
+
+// An alert of a rule on the owner's workload, of a severity.
+func workloadAlert(name, severity string) *v1.Alert {
+	return alertObj(name, "infer-unavailable", v1.AlertStateFiring, func(s *v1.AlertStatus) {
+		s.Severity = severity
+		s.Subject = v1.AlertSubject{Kind: v1.AlertSubjectWorkload, ID: "svc"}
+		s.Labels = map[string]string{"rule": "infer-unavailable", "entity_scope": "workload", "workload_id": "svc"}
+	})
+}
+
+// While the node of a workload has a critical fault, the channels are not told of the workload's alerts, which the owner
+// still is.
+func TestAFaultyNodeHoldsBackTheChannelsOnly(t *testing.T) {
+	fault := &v1.Fault{ObjectMeta: metav1.ObjectMeta{Name: "f"}, Spec: v1.FaultSpec{Source: v1.FaultSourceRule, Severity: "critical", Node: &v1.FaultNode{ClusterName: "c1", AdminName: "sf-n1"}}}
+	svc := &v1.Workload{ObjectMeta: metav1.ObjectMeta{Name: "svc", Labels: map[string]string{v1.UserIdLabel: "alice"}},
+		Status: v1.WorkloadStatus{NodeUsage: []v1.NodePodUsage{{Node: "sf-n1", Running: map[string]int{"0": 1}}}}}
+	send := func(objs ...client.Object) []string {
+		d, db := newDispatcher(t, append(objs, svc.DeepCopy(), user("alice", "alice@example.com", false), rule("infer-unavailable", []string{"ops"}, ""),
+			channel("ops", v1.NotificationChannelTeams, nil))...)
+		d.cfg.WorkloadRecipients, d.cfg.GroupWait = true, 30*time.Second
+		a := workloadAlert("alert-1", "critical")
+		require.NoError(t, dispatchFlushed(d, a, lister(a)))
+		return destinations(db.deliveries(t))
+	}
+	assert.Equal(t, []string{"firing alice@example.com", "firing ops"}, send())
+	assert.Equal(t, []string{"firing alice@example.com"}, send(fault))
+	stopped := fault.DeepCopy()
+	stopped.Spec.StoppedBy = "admin"
+	assert.Len(t, send(stopped), 2)
+	elsewhere := fault.DeepCopy()
+	elsewhere.Spec.Node.AdminName = "sf-n2"
+	assert.Len(t, send(elsewhere), 2)
+}
+
+// A critical alert is told to an owner who has not chosen; another only to one who has notifications on; none when the
+// rule says no. An alert of a workspace goes to its managers.
+func TestWhichOwnersAreTold(t *testing.T) {
+	workspace := &v1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: "ws"}, Spec: v1.WorkspaceSpec{Managers: []string{"bob"}}}
+	svc := &v1.Workload{ObjectMeta: metav1.ObjectMeta{Name: "svc", Labels: map[string]string{v1.UserIdLabel: "alice"}}, Spec: v1.WorkloadSpec{Workspace: "ws"}}
+	no := false
+	quiet := rule("infer-unavailable", nil, "")
+	quiet.Spec.Notification.Owners = &no
+	send := func(r *v1.AlertRule, a *v1.Alert) []string {
+		d, db := newDispatcher(t, workspace.DeepCopy(), svc.DeepCopy(), user("alice", "alice@example.com", false), user("bob", "bob@example.com", true), r)
+		d.cfg.WorkloadRecipients = true
+		require.NoError(t, d.dispatch(context.Background(), keyOf(a), a, lister(a)))
+		return destinations(db.deliveries(t))
+	}
+	assert.Equal(t, []string{"firing alice@example.com", "firing bob@example.com"}, send(rule("infer-unavailable", nil, ""), workloadAlert("a", "critical")))
+	assert.Equal(t, []string{"firing bob@example.com"}, send(rule("infer-unavailable", nil, ""), workloadAlert("a", "warning")))
+	assert.Empty(t, send(quiet, workloadAlert("a", "critical")))
+	ws := alertObj("w", "ci-runner-start-failures", v1.AlertStateFiring, func(s *v1.AlertStatus) {
+		s.Subject = v1.AlertSubject{Kind: v1.AlertSubjectWorkspace, Name: "ws"}
+	})
+	assert.Equal(t, []string{"firing bob@example.com"}, send(rule("ci-runner-start-failures", nil, ""), ws))
+}
+
+// The channels of an override are those of its cluster.
+func TestTheChannelsOfAnOverride(t *testing.T) {
+	r := rule("gpu-hang", []string{"ops"}, "")
+	r.Spec.Overrides = []v1.AlertRuleOverride{{Clusters: []string{"c1"}, Channels: []string{"gpu-team"}}}
+	d, db := newDispatcher(t, r, channel("ops", v1.NotificationChannelTeams, nil), channel("gpu-team", v1.NotificationChannelTeams, nil))
+	a := alertObj("alert-1", "gpu-hang", v1.AlertStateFiring, nil)
+	require.NoError(t, d.dispatch(context.Background(), keyOf(a), a, lister(a)))
+	assert.Equal(t, []string{"firing gpu-team"}, destinations(db.deliveries(t)))
 }

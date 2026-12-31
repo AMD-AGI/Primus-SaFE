@@ -13,12 +13,17 @@ import (
 // AlertRuleSpecApplyConfiguration represents a declarative configuration of the AlertRuleSpec type for use
 // with apply.
 type AlertRuleSpecApplyConfiguration struct {
-	Type *amdv1.AlertRuleType `json:"type,omitempty"`
+	Type        *amdv1.AlertRuleType `json:"type,omitempty"`
+	Description *string              `json:"description,omitempty"`
 	// Clusters are the data-plane clusters the rule runs on: a list of names, or a label selector, as in AddonSuite.
 	Clusters *SuiteClusterSelectorApplyConfiguration `json:"clusters,omitempty"`
 	Severity *amdv1.AlertSeverity                    `json:"severity,omitempty"`
 	Metric   *MetricRuleApplyConfiguration           `json:"metric,omitempty"`
 	Log      *LogRuleApplyConfiguration              `json:"log,omitempty"`
+	Outcome  *OutcomeRuleApplyConfiguration          `json:"outcome,omitempty"`
+	// Workloads limits a metric or an outcome rule to some types of workloads. The platform adds it to every workload_*
+	// series of the expression, which has to have one.
+	Workloads *RuleWorkloadsApplyConfiguration `json:"workloads,omitempty"`
 	// Subject says which object the alert is about, by the alert label that holds it, for example node.
 	Subject *AlertRuleSubjectApplyConfiguration `json:"subject,omitempty"`
 	// Labels are added to every alert of the rule. alertname, cluster, rule and severity are set by the platform and
@@ -32,6 +37,8 @@ type AlertRuleSpecApplyConfiguration struct {
 	Notification *AlertNotificationApplyConfiguration `json:"notification,omitempty"`
 	// Disabled rules are not rendered into the data planes; their alerts stop.
 	Disabled *bool `json:"disabled,omitempty"`
+	// Overrides are local changes for some clusters. An upgrade of the chart does not touch them.
+	Overrides []AlertRuleOverrideApplyConfiguration `json:"overrides,omitempty"`
 }
 
 // AlertRuleSpecApplyConfiguration constructs a declarative configuration of the AlertRuleSpec type for use with
@@ -45,6 +52,14 @@ func AlertRuleSpec() *AlertRuleSpecApplyConfiguration {
 // If called multiple times, the Type field is set to the value of the last call.
 func (b *AlertRuleSpecApplyConfiguration) WithType(value amdv1.AlertRuleType) *AlertRuleSpecApplyConfiguration {
 	b.Type = &value
+	return b
+}
+
+// WithDescription sets the Description field in the declarative configuration to the given value
+// and returns the receiver, so that objects can be built by chaining "With" function invocations.
+// If called multiple times, the Description field is set to the value of the last call.
+func (b *AlertRuleSpecApplyConfiguration) WithDescription(value string) *AlertRuleSpecApplyConfiguration {
+	b.Description = &value
 	return b
 }
 
@@ -77,6 +92,22 @@ func (b *AlertRuleSpecApplyConfiguration) WithMetric(value *MetricRuleApplyConfi
 // If called multiple times, the Log field is set to the value of the last call.
 func (b *AlertRuleSpecApplyConfiguration) WithLog(value *LogRuleApplyConfiguration) *AlertRuleSpecApplyConfiguration {
 	b.Log = value
+	return b
+}
+
+// WithOutcome sets the Outcome field in the declarative configuration to the given value
+// and returns the receiver, so that objects can be built by chaining "With" function invocations.
+// If called multiple times, the Outcome field is set to the value of the last call.
+func (b *AlertRuleSpecApplyConfiguration) WithOutcome(value *OutcomeRuleApplyConfiguration) *AlertRuleSpecApplyConfiguration {
+	b.Outcome = value
+	return b
+}
+
+// WithWorkloads sets the Workloads field in the declarative configuration to the given value
+// and returns the receiver, so that objects can be built by chaining "With" function invocations.
+// If called multiple times, the Workloads field is set to the value of the last call.
+func (b *AlertRuleSpecApplyConfiguration) WithWorkloads(value *RuleWorkloadsApplyConfiguration) *AlertRuleSpecApplyConfiguration {
+	b.Workloads = value
 	return b
 }
 
@@ -129,5 +160,18 @@ func (b *AlertRuleSpecApplyConfiguration) WithNotification(value *AlertNotificat
 // If called multiple times, the Disabled field is set to the value of the last call.
 func (b *AlertRuleSpecApplyConfiguration) WithDisabled(value bool) *AlertRuleSpecApplyConfiguration {
 	b.Disabled = &value
+	return b
+}
+
+// WithOverrides adds the given value to the Overrides field in the declarative configuration
+// and returns the receiver, so that objects can be build by chaining "With" function invocations.
+// If called multiple times, values provided by each call will be appended to the Overrides field.
+func (b *AlertRuleSpecApplyConfiguration) WithOverrides(values ...*AlertRuleOverrideApplyConfiguration) *AlertRuleSpecApplyConfiguration {
+	for i := range values {
+		if values[i] == nil {
+			panic("nil value passed to WithOverrides")
+		}
+		b.Overrides = append(b.Overrides, *values[i])
+	}
 	return b
 }

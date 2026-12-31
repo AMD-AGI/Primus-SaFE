@@ -439,6 +439,11 @@ spec:
                   without any.
                 items:
                   properties:
+                    hasData:
+                      description: |-
+                        HasData is whether the metrics store of the cluster has a series of the rule's metrics; left out while it is not
+                        known, as for a rule without a metric.
+                      type: boolean
                     message:
                       description: Message says why the rule is not synced.
                       type: string

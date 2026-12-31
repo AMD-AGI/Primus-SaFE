@@ -25,6 +25,7 @@ import (
 	commonclient "github.com/AMD-AIG-AIMA/SAFE/common/pkg/k8sclient"
 	"github.com/AMD-AIG-AIMA/SAFE/job-manager/pkg/dispatcher"
 	"github.com/AMD-AIG-AIMA/SAFE/job-manager/pkg/failover"
+	"github.com/AMD-AIG-AIMA/SAFE/job-manager/pkg/outcome"
 	"github.com/AMD-AIG-AIMA/SAFE/job-manager/pkg/platformfault"
 	"github.com/AMD-AIG-AIMA/SAFE/job-manager/pkg/scheduler"
 	"github.com/AMD-AIG-AIMA/SAFE/job-manager/pkg/syncer"
@@ -132,6 +133,9 @@ func (jm *JobManager) SetupControllers() error {
 	}
 	if err := platformfault.Setup(jm.CtrlManager); err != nil {
 		return fmt.Errorf("platform fault controller: %v", err)
+	}
+	if err := outcome.Setup(jm.CtrlManager); err != nil {
+		return fmt.Errorf("workload outcome controller: %v", err)
 	}
 	return nil
 }

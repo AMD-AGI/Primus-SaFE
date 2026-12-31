@@ -6,6 +6,8 @@
 package v1
 
 import (
+	"slices"
+
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
@@ -42,13 +44,14 @@ type RenderedLogRule struct {
 }
 
 // AlertRuleType says how a rule is evaluated: a metric rule by vmalert on the data plane, a log rule by
-// dataplane-api's log rule module.
-// +kubebuilder:validation:Enum=metric;log
+// dataplane-api's log rule module, an outcome rule, which counts how workloads end, by the job-manager.
+// +kubebuilder:validation:Enum=metric;log;outcome
 type AlertRuleType string
 
 const (
-	AlertRuleMetric AlertRuleType = "metric"
-	AlertRuleLog    AlertRuleType = "log"
+	AlertRuleMetric  AlertRuleType = "metric"
+	AlertRuleLog     AlertRuleType = "log"
+	AlertRuleOutcome AlertRuleType = "outcome"
 )
 
 // AlertSeverity is how severe an alert is.
@@ -130,9 +133,12 @@ type AlertRuleList struct {
 	Items           []AlertRule `json:"items"`
 }
 
-// +kubebuilder:validation:XValidation:rule="self.type == 'metric' ? (has(self.metric) && !has(self.log)) : (has(self.log) && !has(self.metric))",message="a metric rule has a metric block and no log block, a log rule a log block and no metric block"
+// +kubebuilder:validation:XValidation:rule="has(self.metric) == (self.type == 'metric') && has(self.log) == (self.type == 'log') && has(self.outcome) == (self.type == 'outcome')",message="a rule has the block of its type, metric, log or outcome, and no other"
 type AlertRuleSpec struct {
 	Type AlertRuleType `json:"type"`
+	// +optional
+	// +kubebuilder:validation:MaxLength=512
+	Description string `json:"description,omitempty"`
 	// Clusters are the data-plane clusters the rule runs on: a list of names, or a label selector, as in AddonSuite.
 	Clusters SuiteClusterSelector `json:"clusters"`
 	Severity AlertSeverity        `json:"severity"`
@@ -140,6 +146,12 @@ type AlertRuleSpec struct {
 	Metric *MetricRule `json:"metric,omitempty"`
 	// +optional
 	Log *LogRule `json:"log,omitempty"`
+	// +optional
+	Outcome *OutcomeRule `json:"outcome,omitempty"`
+	// Workloads limits a metric or an outcome rule to some types of workloads. The platform adds it to every workload_*
+	// series of the expression, which has to have one.
+	// +optional
+	Workloads *RuleWorkloads `json:"workloads,omitempty"`
 	// Subject says which object the alert is about, by the alert label that holds it, for example node.
 	// +optional
 	Subject *AlertRuleSubject `json:"subject,omitempty"`
@@ -158,6 +170,56 @@ type AlertRuleSpec struct {
 	// Disabled rules are not rendered into the data planes; their alerts stop.
 	// +optional
 	Disabled bool `json:"disabled,omitempty"`
+	// Overrides are local changes for some clusters. An upgrade of the chart does not touch them.
+	// +optional
+	// +kubebuilder:validation:MaxItems=32
+	Overrides []AlertRuleOverride `json:"overrides,omitempty"`
+}
+
+// AlertRuleOverride changes a rule on some clusters. What it leaves out stays as the rule has it.
+type AlertRuleOverride struct {
+	// Clusters are the clusters it applies to, every selected one when empty.
+	// +optional
+	// +listType=set
+	Clusters []string `json:"clusters,omitempty"`
+	// +optional
+	Disabled *bool `json:"disabled,omitempty"`
+	// +optional
+	Severity AlertSeverity `json:"severity,omitempty"`
+	// For is a metric rule's.
+	// +optional
+	For *metav1.Duration `json:"for,omitempty"`
+	// Threshold is a log or an outcome rule's.
+	// +optional
+	// +kubebuilder:validation:Minimum=1
+	Threshold *int32 `json:"threshold,omitempty"`
+	// +optional
+	// +listType=set
+	Channels []string `json:"channels,omitempty"`
+}
+
+// OutcomeCause is why a workload ended, for an outcome rule: a cause of the platform's (FailureCause), or start_failed, a
+// failure before any pod of it started.
+// +kubebuilder:validation:Enum=start_failed;node_lost;node_shutdown;evicted;preempted
+type OutcomeCause string
+
+// OutcomeStartFailed is the cause of a workload that failed before any pod of it started.
+const OutcomeStartFailed OutcomeCause = "start_failed"
+
+// OutcomeRule raises an alert for each workspace in which, within Window, at least Threshold workloads ended for one of
+// Causes, and more than Ratio of those that ended.
+type OutcomeRule struct {
+	// +kubebuilder:validation:MinItems=1
+	// +listType=set
+	Causes []OutcomeCause `json:"causes"`
+	// Window is at most 24 hours. What ended before the job-manager last started is not counted.
+	Window metav1.Duration `json:"window"`
+	// +kubebuilder:validation:Minimum=1
+	Threshold int32 `json:"threshold"`
+	// Ratio, from 0 to 1, is a decimal in a string, for example "0.5"; without it the share does not matter.
+	// +optional
+	// +kubebuilder:validation:Pattern=`^(0(\.[0-9]{1,4})?|1(\.0{1,4})?)$`
+	Ratio string `json:"ratio,omitempty"`
 }
 
 type MetricRule struct {
@@ -218,6 +280,70 @@ type AlertNotification struct {
 	// the template's channel type.
 	// +optional
 	Template string `json:"template,omitempty"`
+	// Owners is whether the owner of the workload an alert is about, or the managers of its workspace, are told besides
+	// the channels: true when left out.
+	// +optional
+	Owners *bool `json:"owners,omitempty"`
+}
+
+// TellsOwners reports whether the owners are told: unless the rule says no.
+func (n *AlertNotification) TellsOwners() bool { return n == nil || n.Owners == nil || *n.Owners }
+
+// SendsTo reports whether the rule names a channel, on some cluster at least.
+func (r *AlertRule) SendsTo(channel string) bool {
+	if n := r.Spec.Notification; n != nil && slices.Contains(n.Channels, channel) {
+		return true
+	}
+	return slices.ContainsFunc(r.Spec.Overrides, func(o AlertRuleOverride) bool { return slices.Contains(o.Channels, channel) })
+}
+
+// SelectsCluster reports whether the rule applies to a cluster that is not being deleted.
+func (r *AlertRule) SelectsCluster(cluster *Cluster) bool {
+	return r.Spec.Clusters.selectsLive(cluster)
+}
+
+// selectsLive reports whether a selector picks a cluster, which one that is being deleted never is.
+func (s *SuiteClusterSelector) selectsLive(cluster *Cluster) bool {
+	if !cluster.DeletionTimestamp.IsZero() || cluster.IsInDeletion() {
+		return false
+	}
+	ok, err := s.Selects(cluster.Name, cluster.Labels)
+	return err == nil && ok
+}
+
+// SpecFor is the rule as it is on cluster, with the overrides for it applied in order.
+func (r *AlertRule) SpecFor(cluster string) *AlertRuleSpec {
+	spec := r.Spec.DeepCopy()
+	for i := range r.Spec.Overrides {
+		o := &r.Spec.Overrides[i]
+		if len(o.Clusters) > 0 && !slices.Contains(o.Clusters, cluster) {
+			continue
+		}
+		if o.Disabled != nil {
+			spec.Disabled = *o.Disabled
+		}
+		if o.Severity != "" {
+			spec.Severity = o.Severity
+		}
+		if o.For != nil && spec.Metric != nil {
+			spec.Metric.For = o.For.DeepCopy()
+		}
+		if o.Threshold != nil {
+			switch {
+			case spec.Log != nil:
+				spec.Log.Threshold = *o.Threshold
+			case spec.Outcome != nil:
+				spec.Outcome.Threshold = *o.Threshold
+			}
+		}
+		if len(o.Channels) > 0 {
+			if spec.Notification == nil {
+				spec.Notification = &AlertNotification{}
+			}
+			spec.Notification.Channels = slices.Clone(o.Channels)
+		}
+	}
+	return spec
 }
 
 type AlertRuleStatus struct {
@@ -240,6 +366,10 @@ type AlertRuleClusterStatus struct {
 	// removed; a cluster the rule was never written to holds nothing to remove.
 	// +optional
 	Written bool `json:"written,omitempty"`
+	// HasData is whether the metrics store of the cluster has a series of the rule's metrics; left out while it is not
+	// known, as for a rule without a metric.
+	// +optional
+	HasData *bool `json:"hasData,omitempty"`
 	// Message says why the rule is not synced.
 	// +optional
 	Message string `json:"message,omitempty"`

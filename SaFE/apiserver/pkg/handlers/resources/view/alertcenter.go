@@ -7,21 +7,27 @@ package view
 
 import (
 	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
+	apiutils "github.com/AMD-AIG-AIMA/SAFE/apiserver/pkg/utils"
 )
 
 // AlertRuleSpec is the body of POST and PUT /alert-rules: an AlertRule's spec and its name.
 type AlertRuleSpec struct {
 	Name         string                  `json:"name"`
 	Type         v1.AlertRuleType        `json:"type"`
+	Description  string                  `json:"description"`
 	Severity     v1.AlertSeverity        `json:"severity"`
 	Clusters     v1.SuiteClusterSelector `json:"clusters"`
 	Metric       *AlertRuleMetric        `json:"metric,omitempty"`
 	Log          *AlertRuleLog           `json:"log,omitempty"`
+	Outcome      *AlertRuleOutcome       `json:"outcome,omitempty"`
+	Workloads    *v1.RuleWorkloads       `json:"workloads"`
 	Subject      *v1.AlertRuleSubject    `json:"subject,omitempty"`
 	Labels       map[string]string       `json:"labels,omitempty"`
 	Annotations  map[string]string       `json:"annotations,omitempty"`
 	Notification *v1.AlertNotification   `json:"notification,omitempty"`
 	Disabled     bool                    `json:"disabled"`
+	// Overrides left out of a PUT stay as they are.
+	Overrides *[]AlertRuleOverride `json:"overrides,omitempty"`
 	// Generation is the generation of the spec the item was read at. A PUT that carries it is refused with 409 when
 	// the spec changed since; the controller's writes of the status do not change it. One without it replaces the
 	// rule whatever its generation.
@@ -45,13 +51,43 @@ type AlertRuleLog struct {
 	Window      string            `json:"window"`
 }
 
-// AlertRuleItem is a rule with its rendering into the clusters.
+// AlertRuleOutcome is the block of a rule that counts how workloads end; Ratio is null when the share does not matter.
+type AlertRuleOutcome struct {
+	Causes    []v1.OutcomeCause `json:"causes"`
+	Window    string            `json:"window"`
+	Threshold int32             `json:"threshold"`
+	Ratio     *float64          `json:"ratio"`
+}
+
+// AlertRuleOverride changes a rule on some clusters, every one when Clusters is empty.
+type AlertRuleOverride struct {
+	Clusters  []string         `json:"clusters"`
+	Disabled  *bool            `json:"disabled,omitempty"`
+	Severity  v1.AlertSeverity `json:"severity,omitempty"`
+	For       string           `json:"for,omitempty"`
+	Threshold *int32           `json:"threshold,omitempty"`
+	Channels  []string         `json:"channels,omitempty"`
+}
+
+// AlertRuleOverridesRequest is the body of PUT /alert-rules/{name}/overrides: all of them, none to take them away.
+type AlertRuleOverridesRequest struct {
+	Overrides []AlertRuleOverride `json:"overrides"`
+}
+
+// AlertRuleItem is a rule with its rendering into the clusters. Of a built-in one only the overrides can be changed.
 type AlertRuleItem struct {
 	AlertRuleSpec
-	ClusterCount  int                         `json:"clusterCount"`
-	SyncedCount   int                         `json:"syncedCount"`
-	ClusterStatus []v1.AlertRuleClusterStatus `json:"clusterStatus"`
-	CreationTime  string                      `json:"creationTime"`
+	Builtin       bool                     `json:"builtin"`
+	ClusterCount  int                      `json:"clusterCount"`
+	SyncedCount   int                      `json:"syncedCount"`
+	ClusterStatus []AlertRuleClusterStatus `json:"clusterStatus"`
+	CreationTime  string                   `json:"creationTime"`
+}
+
+type AlertRuleClusterStatus struct {
+	v1.AlertRuleClusterStatus
+	// HasData is null while it is not known.
+	HasData *bool `json:"hasData"`
 }
 
 type ListAlertRuleResponse struct {
@@ -65,10 +101,12 @@ type ValidateAlertRuleRequest struct {
 	Sample *string `json:"sample,omitempty"`
 }
 
+// ValidateAlertRuleResponse says what is wrong with a rule: Errors in words, FieldErrors with the field of each.
 type ValidateAlertRuleResponse struct {
-	Valid         bool     `json:"valid"`
-	Errors        []string `json:"errors"`
-	SampleMatched *bool    `json:"sampleMatched,omitempty"`
+	Valid         bool                  `json:"valid"`
+	Errors        []string              `json:"errors"`
+	FieldErrors   []apiutils.FieldError `json:"fieldErrors"`
+	SampleMatched *bool                 `json:"sampleMatched,omitempty"`
 }
 
 // AlertSilenceRequest is the body of POST /alert-silences.
