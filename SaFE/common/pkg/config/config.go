@@ -681,6 +681,17 @@ func IsAlertWorkloadRecipientsEnable() bool {
 	return getBool(notificationAlertWorkloadRecipients, false)
 }
 
+// IsFaultNotificationEnable reports whether the notifications of the faults are sent.
+func IsFaultNotificationEnable() bool {
+	return getBool(notificationFaults, false)
+}
+
+// GetPlatformNoticeDefault reports whether a user who has not chosen is told of the trouble the platform has with the
+// user's workloads.
+func GetPlatformNoticeDefault() bool {
+	return getBool(notificationPlatformNoticeDefault, true)
+}
+
 // GetAlertGroupWait returns how long the alerts of one rule are gathered into one notification per destination: 30
 // seconds unless set, and 0, which sends each alert on its own, when set to 0 or less.
 func GetAlertGroupWait() time.Duration {

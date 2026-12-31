@@ -41,6 +41,9 @@ func (h *Handler) listNotificationDelivery(c *gin.Context) (interface{}, error) 
 	}
 	f := dbclient.DeliveryFilter{Name: c.Query("alertId"), Channel: c.Query("channel"), Status: c.Query("status"),
 		Kind: c.Query("kind"), Limit: limit, Offset: offset}
+	if id := c.Query("faultId"); id != "" {
+		f.Name, f.Kind = id, alerttopic.KindFault
+	}
 	switch f.Status {
 	case "", "pending", "sent", "failed", alerttopic.StatusMerged:
 	default:
@@ -83,6 +86,11 @@ func cvtToDeliveryItem(n *dbmodel.Notification) view.NotificationDeliveryItem {
 	item.StatusCode, item.Attempts = number(n.Data["statusCode"]), number(n.Data["attempts"])
 	item.Recipient = strings.Join(stringList(n.Data["recipients"]), ", ")
 	item.MergedAlerts = stringList(n.Data["alerts"])
+	if n.Kind == alerttopic.KindFault {
+		item.AlertID, item.FaultID = "", n.Name
+		item.WorkloadID, _ = n.Data["workloadId"].(string)
+		item.Notice, _ = n.Data["notice"].(string)
+	}
 	return item
 }
 

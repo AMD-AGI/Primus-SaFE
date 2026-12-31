@@ -140,7 +140,7 @@ func TestWorkloadsThatAreNotRecorded(t *testing.T) {
 		"a sandbox":                {with(common.SandboxKind, nil), all},
 		"a runner of a scale set":  {with(common.CICDEphemeralRunnerKind, nil), all},
 		"an OpsJob's":              {with(common.JobKind, func(w *v1.Workload) { w.Labels[v1.OpsJobIdLabel] = "job" }), all},
-		"an agent sandbox":         {with(common.RayJobKind, func(w *v1.Workload) { w.Labels[agentSandboxLabel] = "s" }), all},
+		"an agent sandbox":         {with(common.RayJobKind, func(w *v1.Workload) { w.Labels["agent-sandbox.io/sandbox-id"] = "s" }), all},
 		"a kind the rule leaves":   {with(common.DeploymentKind, nil), all},
 		"one that will be retried": {with(common.JobKind, func(w *v1.Workload) { w.Status.Phase = v1.WorkloadRunning }), all},
 		"ended after it had failed": {with(common.JobKind, func(w *v1.Workload) {

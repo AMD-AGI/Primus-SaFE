@@ -102,6 +102,8 @@ func ForKind(kind schema.GroupVersionKind) interface{} {
 		return &amdv1.FailureCauseSourceApplyConfiguration{}
 	case v1.SchemeGroupVersion.WithKind("Fault"):
 		return &amdv1.FaultApplyConfiguration{}
+	case v1.SchemeGroupVersion.WithKind("FaultAffectedWorkload"):
+		return &amdv1.FaultAffectedWorkloadApplyConfiguration{}
 	case v1.SchemeGroupVersion.WithKind("FaultNode"):
 		return &amdv1.FaultNodeApplyConfiguration{}
 	case v1.SchemeGroupVersion.WithKind("FaultNotification"):

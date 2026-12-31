@@ -476,6 +476,9 @@ const (
 	// Set on CICD create; job-manager decrypts it into USER_APIKEY.
 	UserEncryptedAPIKeyAnnotation    = UserPrefix + "encrypted-api-key"
 	UserEnableNotificationAnnotation = UserPrefix + "enable.notification"
+	// UserPlatformNoticeAnnotation, "true" or "false", is whether a user is told of the trouble the platform has with the
+	// user's workloads; the installation's default without it.
+	UserPlatformNoticeAnnotation = UserPrefix + "platform.notice"
 
 	// secret
 	SecretPrefix    = PrimusSafePrefix + "secret."

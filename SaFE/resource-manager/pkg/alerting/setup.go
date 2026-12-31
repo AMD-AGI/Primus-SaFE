@@ -48,6 +48,8 @@ func startConfig() Config {
 	cfg := DefaultConfig()
 	cfg.WorkloadRecipients = commonconfig.IsAlertWorkloadRecipientsEnable()
 	cfg.GroupWait = commonconfig.GetAlertGroupWait()
+	cfg.Faults = commonconfig.IsFaultNotificationEnable()
+	cfg.PlatformNotice = commonconfig.GetPlatformNoticeDefault()
 	return cfg
 }
 

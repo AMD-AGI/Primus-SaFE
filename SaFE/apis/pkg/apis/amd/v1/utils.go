@@ -720,6 +720,18 @@ func IsUserEnableNotification(obj metav1.Object) bool {
 	return GetAnnotation(obj, UserEnableNotificationAnnotation) == TrueStr
 }
 
+// TakesPlatformNotice reports whether a user is told of the trouble the platform has with the user's workloads: as the
+// user chose, else byDefault.
+func TakesPlatformNotice(obj metav1.Object, byDefault bool) bool {
+	switch GetAnnotation(obj, UserPlatformNoticeAnnotation) {
+	case TrueStr:
+		return true
+	case "false":
+		return false
+	}
+	return byDefault
+}
+
 // atoi converts a string to an integer, returning 0 if conversion fails.
 func atoi(str string) int {
 	if str == "" {

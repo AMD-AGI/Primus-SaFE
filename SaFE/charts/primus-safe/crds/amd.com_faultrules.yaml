@@ -461,6 +461,11 @@ spec:
                 x-kubernetes-list-map-keys:
                 - name
                 x-kubernetes-list-type: map
+              faultsNotRecorded:
+                description: FaultsNotRecorded is how many Faults are left out because
+                  the rule has as many open ones on a cluster as it may.
+                format: int32
+                type: integer
               observedGeneration:
                 description: ObservedGeneration is the generation the status was written
                   for.

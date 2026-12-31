@@ -18,6 +18,7 @@ import (
 	"sync"
 	"time"
 
+	sqrl "github.com/Masterminds/squirrel"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/client-go/util/workqueue"
@@ -28,6 +29,7 @@ import (
 	"github.com/AMD-AIG-AIMA/SAFE/apis/pkg/client/clientset/versioned"
 	amdlisters "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/client/listers/amd/v1"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/alerting"
+	dbclient "github.com/AMD-AIG-AIMA/SAFE/common/pkg/database/client"
 	dbmodel "github.com/AMD-AIG-AIMA/SAFE/common/pkg/database/client/model"
 	alerttopic "github.com/AMD-AIG-AIMA/SAFE/common/pkg/notification/topic/alert"
 )
@@ -49,6 +51,10 @@ type Config struct {
 	// GroupWait is how long the alerts of one group, in one state and to one destination, are gathered into one
 	// notification; 0 sends every alert on its own.
 	GroupWait time.Duration
+	// Faults sends the notifications of the faults, and PlatformNotice is whether a user who has not chosen is told of the
+	// trouble the platform has with the user's workloads.
+	Faults         bool
+	PlatformNotice bool
 }
 
 // DefaultConfig lists the clusters every 30 seconds, goes over the alerts every minute, gathers each group's alerts
@@ -56,11 +62,13 @@ type Config struct {
 // unless enabled.
 func DefaultConfig() Config {
 	return Config{SyncInterval: 30 * time.Second, Resync: time.Minute, Workers: 2, Inhibit: true, Retention: 90 * 24 * time.Hour,
-		GroupWait: 30 * time.Second}
+		GroupWait: 30 * time.Second, PlatformNotice: true}
 }
 
-// store is the notification table.
+// store is the notification table, and the faults and the workloads their notifications tell of, which outlive the objects.
 type store interface {
+	SelectFaults(ctx context.Context, query sqrl.Sqlizer, orderBy []string, limit, offset int) ([]*dbclient.Fault, error)
+	SelectWorkloads(ctx context.Context, query sqrl.Sqlizer, orderBy []string, limit, offset int) ([]*dbclient.Workload, error)
 	SubmitNotification(ctx context.Context, data *dbmodel.Notification) error
 	CreateNotification(ctx context.Context, data *dbmodel.Notification) (bool, error)
 	NotificationExists(ctx context.Context, topic, uid string) (bool, error)
@@ -96,6 +104,9 @@ type Dispatcher struct {
 	held       map[string]bool
 	heldAlerts map[alertKey]int
 	groupSeq   uint64
+
+	// noticed are the notices of the faults this process has dealt with, by fault; only runFaultNotices uses it.
+	noticed map[string]map[string]bool
 }
 
 // NewDispatcher builds a dispatcher; c reads the management cluster's objects.
@@ -112,6 +123,7 @@ func NewDispatcher(c client.Client, db store, clients clusterClients, cfg Config
 		groups:     map[string]*pendingGroup{},
 		held:       map[string]bool{},
 		heldAlerts: map[alertKey]int{},
+		noticed:    map[string]map[string]bool{},
 	}
 	d.changed = d.queue.Add
 	d.deleted = d.forget
@@ -143,6 +155,13 @@ func (d *Dispatcher) Run(ctx context.Context) {
 		go func() {
 			defer wg.Done()
 			d.runFlush(ctx)
+		}()
+	}
+	if d.cfg.Faults {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			d.runFaultNotices(ctx)
 		}()
 	}
 	ticker := time.NewTicker(d.cfg.SyncInterval)

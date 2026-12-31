@@ -122,9 +122,15 @@ func (h *Handler) getUserSettings(c *gin.Context) (interface{}, error) {
 			return nil, err
 		}
 	}
-	return &view.UserSettingsResponse{
-		EnableNotification: v1.IsUserEnableNotification(targetUser),
-	}, nil
+	resp := &view.UserSettingsResponse{
+		EnableNotification:    v1.IsUserEnableNotification(targetUser),
+		PlatformNoticeDefault: commonconfig.GetPlatformNoticeDefault(),
+	}
+	if v1.HasAnnotation(targetUser, v1.UserPlatformNoticeAnnotation) {
+		takes := v1.TakesPlatformNotice(targetUser, resp.PlatformNoticeDefault)
+		resp.PlatformNotice = &takes
+	}
+	return resp, nil
 }
 
 // authorizeOwnSettings checks that the request user may do verb on the user's own record. The
@@ -186,12 +192,27 @@ func (h *Handler) updateUserSettings(c *gin.Context) (interface{}, error) {
 		}
 	}
 
-	if req.EnableNotification != nil {
+	platformNotice := string(req.PlatformNotice)
+	switch platformNotice {
+	case "", "null", "true", "false":
+	default:
+		return nil, commonerrors.NewBadRequest("platformNotice is not true, false or null")
+	}
+	if req.EnableNotification != nil || platformNotice != "" {
 		if err = backoff.ConflictRetry(func() error {
-			if *req.EnableNotification {
-				v1.SetAnnotation(targetUser, v1.UserEnableNotificationAnnotation, v1.TrueStr)
-			} else {
-				v1.RemoveAnnotation(targetUser, v1.UserEnableNotificationAnnotation)
+			if req.EnableNotification != nil {
+				if *req.EnableNotification {
+					v1.SetAnnotation(targetUser, v1.UserEnableNotificationAnnotation, v1.TrueStr)
+				} else {
+					v1.RemoveAnnotation(targetUser, v1.UserEnableNotificationAnnotation)
+				}
+			}
+			switch platformNotice {
+			case "":
+			case "null":
+				v1.RemoveAnnotation(targetUser, v1.UserPlatformNoticeAnnotation)
+			default:
+				v1.SetAnnotation(targetUser, v1.UserPlatformNoticeAnnotation, platformNotice)
 			}
 			if innerError := h.Update(c.Request.Context(), targetUser); innerError == nil {
 				return nil

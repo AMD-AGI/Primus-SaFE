@@ -152,6 +152,40 @@ spec:
             type: object
           status:
             properties:
+              affected:
+                description: Affected are the workloads that ran on the node when
+                  the Fault began, at most 100; AffectedCount counts the others too.
+                items:
+                  description: FaultAffectedWorkload is a workload that ran on a node
+                    when its Fault began.
+                  properties:
+                    id:
+                      type: string
+                    kind:
+                      type: string
+                    owner:
+                      type: string
+                    ownerId:
+                      type: string
+                    uid:
+                      type: string
+                    unattended:
+                      description: |-
+                        Unattended is set for one its owner is not told of, since whoever made it looks after it: a sandbox, a runner of a
+                        scale set, or a workload of an OpsJob.
+                      type: boolean
+                    workspace:
+                      type: string
+                  required:
+                  - id
+                  type: object
+                type: array
+                x-kubernetes-list-map-keys:
+                - id
+                x-kubernetes-list-type: map
+              affectedCount:
+                format: int32
+                type: integer
               endReason:
                 description: 'EndReason is why the Fault ended: Recovered, Stopped
                   or RuleDisabled. It is written before the object is deleted.'

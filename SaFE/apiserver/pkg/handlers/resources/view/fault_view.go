@@ -127,12 +127,24 @@ type FaultSignalItem struct {
 	HistoryUnavailable bool         `json:"historyUnavailable,omitempty"`
 }
 
+// What the owner of an affected workload was told, besides the notices of the deliveries (StillRunning, EndedByPlatform and
+// FailedOnNode).
+const (
+	// OwnerNoticePending: it is not known yet what became of the workload.
+	OwnerNoticePending = "Pending"
+	// OwnerNoticeNotNeeded: the workload had moved or ended, or its owner is not told of its kind.
+	OwnerNoticeNotNeeded = "NotNeeded"
+	// OwnerNoticeOptedOut: the owner does not take such notices.
+	OwnerNoticeOptedOut = "OptedOut"
+)
+
 // AffectedWorkload is a workload that was on the node when the fault began.
 type AffectedWorkload struct {
-	WorkloadID      string `json:"workloadId"`
-	WorkloadKind    string `json:"workloadKind"`
-	Workspace       string `json:"workspace"`
-	Owner           string `json:"owner"`
+	WorkloadID   string `json:"workloadId"`
+	WorkloadKind string `json:"workloadKind"`
+	Workspace    string `json:"workspace"`
+	Owner        string `json:"owner"`
+	// Empty while the notifications of the faults are off, or the rule does not tell the owners
 	OwnerNotice     string `json:"ownerNotice"`
 	OwnerNoticeTime string `json:"ownerNoticeTime"`
 }

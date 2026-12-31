@@ -268,7 +268,7 @@ func (d *Dispatcher) send(ctx context.Context, t target, members []member, now t
 		first := members[0]
 		data, ids := first.data, []string(nil)
 		if len(members) > 1 {
-			data = mergeData(members)
+			data = mergeData(members, "alerts")
 			for _, m := range members {
 				ids = append(ids, m.alertID)
 			}
@@ -304,8 +304,9 @@ func (d *Dispatcher) send(ctx context.Context, t target, members []member, now t
 }
 
 // mergeData is what a merged notification renders from: its first alert's, with the fields a card shows about the
-// subject written for the whole group, so no template presents one member's node or workload as the subject of all.
-func mergeData(members []member) alerting.TemplateData {
+// subject written for the whole group, so no template presents one member's node or workload as the subject of all. noun is
+// what the members are.
+func mergeData(members []member, noun string) alerting.TemplateData {
 	data := members[0].data
 	var nodes, workloads, subjects []string
 	for _, m := range members {
@@ -325,7 +326,7 @@ func mergeData(members []member) alerting.TemplateData {
 		data.SubjectValue = summarise(subjects)
 	}
 	var b strings.Builder
-	fmt.Fprintf(&b, "%d alerts", len(members))
+	fmt.Fprintf(&b, "%d %s", len(members), noun)
 	if len(subjects) > 0 {
 		fmt.Fprintf(&b, " on %d %s(s)", len(subjects), strings.ToLower(firstOf(data.SubjectTitle, "subject")))
 	}

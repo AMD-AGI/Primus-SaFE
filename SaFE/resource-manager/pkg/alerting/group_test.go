@@ -272,7 +272,7 @@ func TestMergeData(t *testing.T) {
 		members = append(members, member{data: alerting.TemplateData{Status: "firing", Severity: "info", WorkloadID: w,
 			FiredAt: "2026-12-09T08:00:00Z"}})
 	}
-	data := mergeData(members)
+	data := mergeData(members, "alerts")
 	assert.Equal(t, "job-00, job-01, job-02, job-03, job-04, job-05, job-06, job-07, job-08, job-09 (+2 more, 12 total)", data.WorkloadID)
 	assert.Equal(t, "12 alerts", data.Message, "alerts without a subject are only counted")
 	assert.Empty(t, data.NodeName)

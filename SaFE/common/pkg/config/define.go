@@ -172,6 +172,12 @@ const (
 	// notificationAlertWorkloadRecipients sends a workload's alerts by e-mail to its owner and the managers of its
 	// workspace, besides the channels.
 	notificationAlertWorkloadRecipients = notificationPrefix + "alert_workload_recipients"
+	// notificationFaults sends the notifications of the faults, to the channels of their rules and to the owners of the
+	// workloads.
+	notificationFaults = notificationPrefix + "faults"
+	// notificationPlatformNoticeDefault is whether a user who has not chosen is told of the trouble the platform has with
+	// the user's workloads.
+	notificationPlatformNoticeDefault = notificationPrefix + "platform_notice_default"
 	// notificationAlertGroupWaitSecond is how long the alerts of one rule are gathered into one notification per
 	// destination; 0 sends each alert on its own.
 	notificationAlertGroupWaitSecond = notificationPrefix + "alert_group_wait_second"

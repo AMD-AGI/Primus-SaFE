@@ -30,9 +30,18 @@ import (
 const (
 	KindAlert = "alert"
 	KindTest  = "test"
-	// KindFault tells that a limit kept a Fault from isolating its node, or that only stale alerts keep its node isolated;
-	// it has no alert id.
+	// KindFault tells of a Fault, or of a FaultRule that makes too many; it has no alert id.
 	KindFault = "fault"
+)
+
+// What the owner of a workload is told.
+const (
+	// NoticeStillRunning: the workload runs on a node that has had a fault for a while.
+	NoticeStillRunning = "StillRunning"
+	// NoticeEndedByPlatform: the platform ended the workload.
+	NoticeEndedByPlatform = "EndedByPlatform"
+	// NoticeFailedOnNode: the workload failed on its own while its node had a critical fault.
+	NoticeFailedOnNode = "FailedOnNode"
 )
 
 // StatusMerged is the outcome of a delivery whose alert went out in another alert's notification.
@@ -66,7 +75,10 @@ type Delivery struct {
 	Alerts []string `json:"alerts,omitempty"`
 	// FaultID is the Fault a fault delivery is about.
 	FaultID string `json:"faultId,omitempty"`
-	// MergedInto is the id of the alert whose notification told of this one.
+	// WorkloadID is the workload whose owner a fault delivery is for, and Notice what the owner is told.
+	WorkloadID string `json:"workloadId,omitempty"`
+	Notice     string `json:"notice,omitempty"`
+	// MergedInto is the id of the alert, or the fault, whose notification told of this one.
 	MergedInto string `json:"mergedInto,omitempty"`
 }
 
@@ -190,13 +202,17 @@ func record(uid string, d *Delivery, now time.Time) (*dbmodel.Notification, erro
 	if err := json.Unmarshal(raw, &ext); err != nil {
 		return nil, err
 	}
+	name := d.AlertID
+	if d.Kind == KindFault {
+		name = d.FaultID
+	}
 	return &dbmodel.Notification{
 		Topic:     model.TopicAlert,
 		UID:       uid,
 		Data:      ext,
 		CreatedAt: now,
 		Kind:      d.Kind,
-		Name:      alerting.Truncate(d.AlertID, 128),
+		Name:      alerting.Truncate(name, 128),
 		Channel:   alerting.Truncate(d.Channel, 253),
 	}, nil
 }

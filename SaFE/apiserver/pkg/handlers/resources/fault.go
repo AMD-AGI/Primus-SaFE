@@ -91,7 +91,8 @@ func (h *Handler) listFault(c *gin.Context) (interface{}, error) {
 		TotalCount: count,
 	}
 	for _, f := range faults {
-		item, _, _ := faultOf(f, names)
+		item, d, _ := faultOf(f, names)
+		_, item.AffectedWorkloadCount = affectedFor(&d, v)
 		result.Items = append(result.Items, item)
 	}
 	return result, nil

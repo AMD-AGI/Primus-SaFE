@@ -184,6 +184,8 @@ data:
     notification:
       enable: {{ or (and .Values.notification .Values.notification.email .Values.notification.email.smtp_host) (and .Values.notification .Values.notification.email_relay .Values.notification.email_relay.enable) | default false }}
       secret_path: /etc/secrets/notification
+      faults: {{ (default dict .Values.notification).faults | default false }}
+      platform_notice_default: {{ dig "platform_notice_default" true (default dict .Values.notification) }}
     {{- if .Values.db.enable }}
     email_relay:
       # File of the token that authorizes only POST /api/v1/email-relay/submit (header X-Email-Relay-Token).
