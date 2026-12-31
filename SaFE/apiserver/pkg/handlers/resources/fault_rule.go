@@ -421,7 +421,7 @@ func (h *Handler) faultRuleItems(ctx context.Context, rules ...*v1.FaultRule) ([
 	items := make([]view.FaultRuleItem, 0, len(rules))
 	for _, r := range rules {
 		item := view.FaultRuleItem{FaultRuleSpec: faultRuleView(r), Builtin: isBuiltin(r), CreationTime: formatTime(r.CreationTimestamp.Time),
-			ClusterStatus: []view.FaultRuleClusterStatus{}, SignalsWithoutSubject: int(r.Status.SignalsWithoutSubject), OpenFaults: open[r.Name],
+			ClusterStatus: []view.FaultRuleClusterStatus{}, SignalsWithoutSubject: int(r.Status.SignalsWithoutSubject), FaultsNotRecorded: int(r.Status.FaultsNotRecorded), OpenFaults: open[r.Name],
 			IsolatedNodes: len(isolated[r.Name])}
 		for _, s := range r.Status.Clusters {
 			item.ClusterStatus = append(item.ClusterStatus, view.FaultRuleClusterStatus{Name: s.Name, Synced: s.Synced, Message: s.Message})

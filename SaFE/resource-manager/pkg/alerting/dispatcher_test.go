@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	sqrl "github.com/Masterminds/squirrel"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
@@ -30,6 +31,7 @@ import (
 	"github.com/AMD-AIG-AIMA/SAFE/apis/pkg/client/clientset/versioned"
 	amdfake "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/client/clientset/versioned/fake"
 	amdlisters "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/client/listers/amd/v1"
+	dbclient "github.com/AMD-AIG-AIMA/SAFE/common/pkg/database/client"
 	dbmodel "github.com/AMD-AIG-AIMA/SAFE/common/pkg/database/client/model"
 	commonclient "github.com/AMD-AIG-AIMA/SAFE/common/pkg/k8sclient"
 	alerttopic "github.com/AMD-AIG-AIMA/SAFE/common/pkg/notification/topic/alert"
@@ -50,6 +52,17 @@ type fakeStore struct {
 	deleteCalls []time.Time
 	openBefore  time.Time
 	listCalls   int
+	// faults and workloads are the rows of their tables.
+	faults    []*dbclient.Fault
+	workloads []*dbclient.Workload
+}
+
+func (f *fakeStore) SelectFaults(context.Context, sqrl.Sqlizer, []string, int, int) ([]*dbclient.Fault, error) {
+	return f.faults, f.exists
+}
+
+func (f *fakeStore) SelectWorkloads(context.Context, sqrl.Sqlizer, []string, int, int) ([]*dbclient.Workload, error) {
+	return f.workloads, f.exists
 }
 
 func newFakeStore() *fakeStore { return &fakeStore{byUID: map[string]*dbmodel.Notification{}} }

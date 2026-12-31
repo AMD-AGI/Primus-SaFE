@@ -24,7 +24,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 
 	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
-	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/common"
 	commonfaults "github.com/AMD-AIG-AIMA/SAFE/common/pkg/faults"
 	commonworkload "github.com/AMD-AIG-AIMA/SAFE/common/pkg/workload"
 	"github.com/AMD-AIG-AIMA/SAFE/job-manager/pkg/syncer"
@@ -39,8 +38,6 @@ const (
 	clockSkew = 5 * time.Second
 	// maxAge is how long ago a workload may have failed to be recorded after a restart.
 	maxAge = 24 * time.Hour
-	// agentSandboxLabel is on the RayJobs that are a sandbox of the Agent Sandbox service.
-	agentSandboxLabel = "agent-sandbox.io/sandbox-id"
 )
 
 // Reconciler makes the Faults.
@@ -72,20 +69,13 @@ func pending(obj client.Object) bool {
 	return ok && w.Status.Phase == v1.WorkloadFailed && v1.GetAnnotation(w, v1.WorkloadPlatformFaultAnnotation) == ""
 }
 
-// excluded reports whether whoever made the workload looks after it, rather than its owner: sandboxes, the runners of a
-// scale set, and the workloads of an OpsJob.
-func excluded(w *v1.Workload) bool {
-	return w.SpecKind() == common.SandboxKind || commonworkload.IsCICDEphemeralRunner(w) || commonworkload.IsOpsJob(w) ||
-		v1.GetLabel(w, agentSandboxLabel) != ""
-}
-
 // Reconcile records a failed workload once the cause is known.
 func (r *Reconciler) Reconcile(ctx context.Context, req ctrlruntime.Request) (ctrlruntime.Result, error) {
 	w := &v1.Workload{}
 	if err := r.Get(ctx, req.NamespacedName, w); err != nil {
 		return ctrlruntime.Result{}, client.IgnoreNotFound(err)
 	}
-	if !pending(w) || excluded(w) {
+	if !pending(w) || commonworkload.IsUnattended(w) {
 		return ctrlruntime.Result{}, nil
 	}
 	ended := r.now()

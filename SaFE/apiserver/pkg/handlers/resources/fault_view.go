@@ -7,6 +7,7 @@ package resources
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"slices"
@@ -31,13 +32,20 @@ import (
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/dataplaneclient"
 	commonerrors "github.com/AMD-AIG-AIMA/SAFE/common/pkg/errors"
 	commonfaults "github.com/AMD-AIG-AIMA/SAFE/common/pkg/faults"
+	nmodel "github.com/AMD-AIG-AIMA/SAFE/common/pkg/notification/model"
+	alerttopic "github.com/AMD-AIG-AIMA/SAFE/common/pkg/notification/topic/alert"
 )
 
 const (
 	// faultHistory bounds the times a signal began and ended in a detail.
 	faultHistory = 50
+	// maxFaultDeliveries bounds the delivery records of a detail: two to each channel, and those to the owners.
+	maxFaultDeliveries = 500
 	// maxFaultSummary bounds the open faults a summary counts.
 	maxFaultSummary = 10000
+	// ownerNoticeWait is how long after a fault began it is known what the owners are told: the resource-manager looks
+	// after ten minutes, and has a round to do so.
+	ownerNoticeWait = 11 * time.Minute
 )
 
 // The state and the isolation of a fault, worked out in SQL so that a list can be filtered and paged by them. A fault
@@ -171,6 +179,67 @@ func faultOf(f *dbclient.Fault, names *faultNames) (view.FaultResponseItem, comm
 	return item, d, labels
 }
 
+// affectedFor are the affected workloads a user may see, and how many there are of them: a member's are those of the
+// member's workspaces.
+func affectedFor(d *commonfaults.Detail, v *alertViewer) ([]v1.FaultAffectedWorkload, int) {
+	if v.admin {
+		return d.Affected, int(d.AffectedCount)
+	}
+	var out []v1.FaultAffectedWorkload
+	for _, w := range d.Affected {
+		if v.workspaces[w.Workspace] && (v.own == "" || v.own == w.OwnerID) {
+			out = append(out, w)
+		}
+	}
+	return out, len(out)
+}
+
+// affectedWorkloads shows the affected workloads with what their owners were told, from the delivery records of the fault.
+func (h *Handler) affectedWorkloads(ctx context.Context, item *view.FaultResponseItem, d *commonfaults.Detail, rule *v1.FaultRule, workloads []v1.FaultAffectedWorkload,
+	deliveries []view.NotificationDeliveryItem) []view.AffectedWorkload {
+	told := map[string]view.NotificationDeliveryItem{}
+	for _, x := range deliveries {
+		// The newest first: what the owner was told last.
+		if _, ok := told[x.WorkloadID]; x.WorkloadID != "" && !ok {
+			told[x.WorkloadID] = x
+		}
+	}
+	tells := commonconfig.IsFaultNotificationEnable() && rule != nil
+	if tells {
+		n := rule.SpecFor(item.Cluster).Notification
+		tells = n != nil && n.Owners && !n.Silent && d.NotIsolatedReason != v1.FaultVirtualNode
+	}
+	began, _ := parseTime("startTime", item.StartTime)
+	out := []view.AffectedWorkload{}
+	for _, w := range workloads {
+		x := view.AffectedWorkload{WorkloadID: w.ID, WorkloadKind: w.Kind, Workspace: w.Workspace, Owner: w.Owner}
+		del, ok := told[w.ID]
+		switch {
+		case ok:
+			x.OwnerNotice, x.OwnerNoticeTime = del.Notice, del.Time
+		case !tells:
+		case w.Unattended:
+			x.OwnerNotice = view.OwnerNoticeNotNeeded
+		case !h.takesPlatformNotice(ctx, w.OwnerID):
+			x.OwnerNotice = view.OwnerNoticeOptedOut
+		case !faultEnded(item.State) && alertCenterNow().Sub(began) < ownerNoticeWait:
+			x.OwnerNotice = view.OwnerNoticePending
+		default:
+			x.OwnerNotice = view.OwnerNoticeNotNeeded
+		}
+		out = append(out, x)
+	}
+	return out
+}
+
+func (h *Handler) takesPlatformNotice(ctx context.Context, id string) bool {
+	user := &v1.User{}
+	if err := h.Get(ctx, client.ObjectKey{Name: id}, user); err != nil {
+		return true
+	}
+	return v1.TakesPlatformNotice(user, commonconfig.GetPlatformNoticeDefault())
+}
+
 // workspaceSql selects the faults of workloads of the workspaces, and those of the nodes that belong to them now.
 func (n *faultNames) workspaceSql(in func(string) bool, workspaces []string) sqrl.Sqlizer {
 	return sqrl.Or{
@@ -234,7 +303,12 @@ func (n *faultNames) faultFilters(q *view.ListFaultRequest) (sqrl.And, error) {
 		out = append(out, sqrl.Eq{"node": append(n.nodesWhere(func(x *v1.Node) bool { return x.GetK8sNodeName() == q.Node }), q.Node)})
 	}
 	if q.WorkloadId != "" {
-		out = append(out, sqrl.Eq{"subject_kind": string(v1.FaultSubjectWorkload), "subject_name": q.WorkloadId})
+		affected, err := json.Marshal([]map[string]string{{"id": q.WorkloadId}})
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, sqrl.Or{sqrl.Eq{"subject_kind": string(v1.FaultSubjectWorkload), "subject_name": q.WorkloadId},
+			sqrl.Expr("detail::jsonb->'affected' @> ?::jsonb", string(affected))})
 	}
 	if q.Workspace != "" {
 		out = append(out, n.workspaceSql(func(ws string) bool { return ws == q.Workspace }, []string{q.Workspace}))
@@ -387,13 +461,30 @@ func (h *Handler) getFault(c *gin.Context) (interface{}, error) {
 	if d.Workload != nil {
 		out.FailureCause = string(d.Workload.Cause)
 	}
+	var rule *v1.FaultRule
 	if item.Rule != "" {
-		if rule, err := h.faultRule(ctx, item.Rule); err == nil {
+		if rule, err = h.faultRule(ctx, item.Rule); err != nil {
+			rule = nil
+		} else {
 			out.RecoverAfter = rule.SpecFor(item.Cluster).RecoverAfter
 			if out.RecoverAfter == "" {
 				out.RecoverAfter = shortDuration(v1.DefaultRecoverAfter)
 			}
 		}
+	}
+	deliveries := []view.NotificationDeliveryItem{}
+	records, _, err := h.dbClient.ListDeliveries(ctx, nmodel.TopicAlert, dbclient.DeliveryFilter{Name: id, Kind: alerttopic.KindFault, Limit: maxFaultDeliveries})
+	if err != nil {
+		klog.ErrorS(err, "failed to list the deliveries of a fault", "fault", id)
+	}
+	for _, n := range records {
+		deliveries = append(deliveries, cvtToDeliveryItem(n))
+	}
+	workloads, count := affectedFor(&d, v)
+	out.AffectedWorkloadCount, out.AffectedWorkloads = count, h.affectedWorkloads(ctx, &item, &d, rule, workloads, deliveries)
+	// They name the channels and their failures, which are for administrators, as the delivery list is.
+	if v.admin {
+		out.Deliveries = deliveries
 	}
 	history, known := map[string][]dataplaneclient.Alert(nil), true
 	if slices.ContainsFunc(d.Signals, fromDataplane) {

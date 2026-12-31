@@ -199,6 +199,11 @@ type NotificationDeliveryItem struct {
 	// status merged, the alert whose notification told of this one.
 	MergedAlerts []string `json:"mergedAlerts,omitempty"`
 	MergedInto   string   `json:"mergedInto,omitempty"`
+	// FaultID is the fault a delivery of kind fault is about, which has no alertId; WorkloadID and Notice are, for one to the
+	// owner of a workload, the workload and what the owner is told
+	FaultID    string `json:"faultId,omitempty"`
+	WorkloadID string `json:"workloadId,omitempty"`
+	Notice     string `json:"notice,omitempty"`
 }
 
 type ListNotificationDeliveryResponse struct {

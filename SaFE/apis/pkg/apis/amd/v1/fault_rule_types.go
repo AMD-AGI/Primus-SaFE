@@ -270,6 +270,9 @@ type FaultRuleStatus struct {
 	// SignalsWithoutSubject is how many signals make no Fault, because they name no node or workload SaFE knows.
 	// +optional
 	SignalsWithoutSubject int32 `json:"signalsWithoutSubject,omitempty"`
+	// FaultsNotRecorded is how many Faults are left out because the rule has as many open ones on a cluster as it may.
+	// +optional
+	FaultsNotRecorded int32 `json:"faultsNotRecorded,omitempty"`
 }
 
 // RuleID is what the rule's faults and the taint of their node are named after.

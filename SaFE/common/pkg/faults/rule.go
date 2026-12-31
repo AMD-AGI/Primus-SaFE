@@ -60,17 +60,19 @@ func MatchesWorkload(w *v1.RuleWorkloads, kind string) bool {
 // Detail is what the fault table keeps, as JSON, of a Fault of a FaultRule beyond its columns; the object is deleted
 // when the Fault ends.
 type Detail struct {
-	CheckIds          []string          `json:"checkIds,omitempty"`
-	Workload          *v1.FaultWorkload `json:"workload,omitempty"`
-	NotIsolatedReason string            `json:"notIsolatedReason,omitempty"`
-	IsolationSource   string            `json:"isolationSource,omitempty"`
-	IsolatedAt        *metav1.Time      `json:"isolatedAt,omitempty"`
-	ReleasedAt        *metav1.Time      `json:"releasedAt,omitempty"`
-	Signals           []v1.FaultSignal  `json:"signals,omitempty"`
-	RecoveredAt       *metav1.Time      `json:"recoveredAt,omitempty"`
-	StoppedBy         string            `json:"stoppedBy,omitempty"`
-	StoppedAt         *metav1.Time      `json:"stoppedAt,omitempty"`
-	EndReason         string            `json:"endReason,omitempty"`
+	CheckIds          []string                   `json:"checkIds,omitempty"`
+	Workload          *v1.FaultWorkload          `json:"workload,omitempty"`
+	NotIsolatedReason string                     `json:"notIsolatedReason,omitempty"`
+	IsolationSource   string                     `json:"isolationSource,omitempty"`
+	IsolatedAt        *metav1.Time               `json:"isolatedAt,omitempty"`
+	ReleasedAt        *metav1.Time               `json:"releasedAt,omitempty"`
+	Signals           []v1.FaultSignal           `json:"signals,omitempty"`
+	Affected          []v1.FaultAffectedWorkload `json:"affected,omitempty"`
+	AffectedCount     int32                      `json:"affectedCount,omitempty"`
+	RecoveredAt       *metav1.Time               `json:"recoveredAt,omitempty"`
+	StoppedBy         string                     `json:"stoppedBy,omitempty"`
+	StoppedAt         *metav1.Time               `json:"stoppedAt,omitempty"`
+	EndReason         string                     `json:"endReason,omitempty"`
 }
 
 // EncodeDetail is a Fault's detail as the table keeps it, empty for a Fault that is not of a FaultRule.
@@ -80,7 +82,7 @@ func EncodeDetail(f *v1.Fault) string {
 	}
 	raw, err := json.Marshal(Detail{CheckIds: f.Spec.CheckIds, Workload: f.Spec.Workload, NotIsolatedReason: f.Spec.NotIsolatedReason,
 		IsolationSource: f.Status.IsolationSource, IsolatedAt: f.Status.IsolatedAt, ReleasedAt: f.Status.ReleasedAt,
-		Signals: f.Status.Signals, RecoveredAt: f.Status.RecoveredAt, StoppedBy: f.Spec.StoppedBy, StoppedAt: f.Spec.StoppedAt,
+		Signals: f.Status.Signals, Affected: f.Status.Affected, AffectedCount: f.Status.AffectedCount, RecoveredAt: f.Status.RecoveredAt, StoppedBy: f.Spec.StoppedBy, StoppedAt: f.Spec.StoppedAt,
 		EndReason: f.Status.EndReason})
 	if err != nil {
 		return ""

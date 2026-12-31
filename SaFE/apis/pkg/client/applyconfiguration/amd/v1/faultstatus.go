@@ -27,6 +27,9 @@ type FaultStatusApplyConfiguration struct {
 	// IsolatedAt is when the node was last isolated, and ReleasedAt when it was released.
 	IsolatedAt *metav1.Time `json:"isolatedAt,omitempty"`
 	ReleasedAt *metav1.Time `json:"releasedAt,omitempty"`
+	// Affected are the workloads that ran on the node when the Fault began, at most 100; AffectedCount counts the others too.
+	Affected      []FaultAffectedWorkloadApplyConfiguration `json:"affected,omitempty"`
+	AffectedCount *int32                                    `json:"affectedCount,omitempty"`
 	// EndReason is why the Fault ended: Recovered, Stopped or RuleDisabled. It is written before the object is deleted.
 	EndReason *string `json:"endReason,omitempty"`
 }
@@ -95,6 +98,27 @@ func (b *FaultStatusApplyConfiguration) WithIsolatedAt(value metav1.Time) *Fault
 // If called multiple times, the ReleasedAt field is set to the value of the last call.
 func (b *FaultStatusApplyConfiguration) WithReleasedAt(value metav1.Time) *FaultStatusApplyConfiguration {
 	b.ReleasedAt = &value
+	return b
+}
+
+// WithAffected adds the given value to the Affected field in the declarative configuration
+// and returns the receiver, so that objects can be build by chaining "With" function invocations.
+// If called multiple times, values provided by each call will be appended to the Affected field.
+func (b *FaultStatusApplyConfiguration) WithAffected(values ...*FaultAffectedWorkloadApplyConfiguration) *FaultStatusApplyConfiguration {
+	for i := range values {
+		if values[i] == nil {
+			panic("nil value passed to WithAffected")
+		}
+		b.Affected = append(b.Affected, *values[i])
+	}
+	return b
+}
+
+// WithAffectedCount sets the AffectedCount field in the declarative configuration to the given value
+// and returns the receiver, so that objects can be built by chaining "With" function invocations.
+// If called multiple times, the AffectedCount field is set to the value of the last call.
+func (b *FaultStatusApplyConfiguration) WithAffectedCount(value int32) *FaultStatusApplyConfiguration {
+	b.AffectedCount = &value
 	return b
 }
 

@@ -111,7 +111,7 @@ func TestNotificationQueries(t *testing.T) {
 
 	before, openBefore := time.Date(2026, 9, 1, 0, 0, 0, 0, time.UTC), time.Date(2025, 12, 1, 0, 0, 0, 0, time.UTC)
 	mock.ExpectExec(`DELETE FROM notification WHERE id IN \(\s*SELECT n.id FROM notification n WHERE n.topic = \$1 AND n.created_at < \$2 `+
-		`AND n.sent_at <> \$3\s+AND \(n.created_at < \$4 OR n.kind IS DISTINCT FROM 'alert' OR n.data->>'state' IS DISTINCT FROM 'firing'\s+`+
+		`AND n.sent_at <> \$3\s+AND \(n.created_at < \$4 OR COALESCE(n.kind, '') NOT IN ('alert', 'fault') OR n.data->>'state' IS DISTINCT FROM 'firing'\s+`+
 		`OR EXISTS \(SELECT 1 FROM notification r WHERE r.topic = n.topic AND r.name = n.name\s+`+
 		`AND r.data->>'state' = 'resolved' AND r.data->>'firing' = n.data->>'firing'\)\)\s+LIMIT \$5\)`).
 		WithArgs("alert", before, time.Time{}, openBefore, 1000).WillReturnResult(sqlmock.NewResult(0, 3))

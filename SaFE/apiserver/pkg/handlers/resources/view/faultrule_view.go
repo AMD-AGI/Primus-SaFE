@@ -88,8 +88,10 @@ type FaultRuleItem struct {
 	// ClusterStatus is empty for a rule judged in the management plane only.
 	ClusterStatus         []FaultRuleClusterStatus `json:"clusterStatus"`
 	SignalsWithoutSubject int                      `json:"signalsWithoutSubject"`
-	OpenFaults            int                      `json:"openFaults"`
-	IsolatedNodes         int                      `json:"isolatedNodes"`
+	// FaultsNotRecorded is above 0 when the rule has as many open faults on a cluster as it may, so it is probably wrong.
+	FaultsNotRecorded int `json:"faultsNotRecorded"`
+	OpenFaults        int `json:"openFaults"`
+	IsolatedNodes     int `json:"isolatedNodes"`
 }
 
 type FaultRuleClusterStatus struct {

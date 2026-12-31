@@ -28,6 +28,7 @@ import (
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/common"
 	commonfaults "github.com/AMD-AIG-AIMA/SAFE/common/pkg/faults"
 	commonutils "github.com/AMD-AIG-AIMA/SAFE/common/pkg/utils"
+	commonworkload "github.com/AMD-AIG-AIMA/SAFE/common/pkg/workload"
 	rmmetrics "github.com/AMD-AIG-AIMA/SAFE/resource-manager/pkg/metrics"
 )
 
@@ -38,6 +39,8 @@ const (
 	faultDelay    = time.Second
 	// maxOpenFaults bounds the open Faults of a rule on a cluster: a rule that has more is wrong.
 	maxOpenFaults = 200
+	// maxAffected bounds the workloads a Fault lists.
+	maxAffected = 100
 )
 
 // FaultEngine makes the Faults of the FaultRules about nodes: one per rule and node, open while a signal of the rule
@@ -195,23 +198,23 @@ func (e *FaultEngine) round(ctx context.Context) error {
 			errs = append(errs, fmt.Errorf("fault %s: %w", faults.Items[i].Name, err))
 		}
 	}
-	withoutSubject := map[string]int32{}
+	withoutSubject, notRecorded := map[string]int32{}, map[string]int32{}
 	for i := range clusters.Items {
 		c := &clusters.Items[i]
 		if !c.DeletionTimestamp.IsZero() || c.IsInDeletion() {
 			continue
 		}
-		if err := e.syncCluster(ctx, c, rules.Items, faults.Items, nodesOf[c.Name], silences, withoutSubject); err != nil {
+		if err := e.syncCluster(ctx, c, rules.Items, faults.Items, nodesOf[c.Name], silences, withoutSubject, notRecorded); err != nil {
 			errs = append(errs, fmt.Errorf("cluster %s: %w", c.Name, err))
 		}
 	}
 	for i := range rules.Items {
 		r := &rules.Items[i]
-		if r.Status.SignalsWithoutSubject == withoutSubject[r.Name] {
+		if r.Status.SignalsWithoutSubject == withoutSubject[r.Name] && r.Status.FaultsNotRecorded == notRecorded[r.Name] {
 			continue
 		}
 		changed := r.DeepCopy()
-		changed.Status.SignalsWithoutSubject = withoutSubject[r.Name]
+		changed.Status.SignalsWithoutSubject, changed.Status.FaultsNotRecorded = withoutSubject[r.Name], notRecorded[r.Name]
 		if err := e.client.Status().Patch(ctx, changed, client.MergeFrom(r)); client.IgnoreNotFound(err) != nil {
 			errs = append(errs, fmt.Errorf("status of rule %s: %w", r.Name, err))
 		}
@@ -281,7 +284,7 @@ func (e *FaultEngine) clusterAlerts(cluster string, rules []v1.FaultRule, nodes 
 }
 
 func (e *FaultEngine) syncCluster(ctx context.Context, cluster *v1.Cluster, rules []v1.FaultRule, faults []v1.Fault, nodes []v1.Node,
-	silences []v1.AlertSilence, withoutSubject map[string]int32) error {
+	silences []v1.AlertSilence, withoutSubject, notRecorded map[string]int32) error {
 	alerts, err := e.clusterAlerts(cluster.Name, rules, nodes, withoutSubject)
 	if err != nil {
 		return fmt.Errorf("list the alerts: %w", err)
@@ -333,6 +336,7 @@ func (e *FaultEngine) syncCluster(ctx context.Context, cluster *v1.Cluster, rule
 			keep := max(len(added)-over, 0)
 			klog.Warningf("[fault-engine] rule %s has %d open faults on cluster %s, the most it may have: %d more are not recorded",
 				rule.Name, maxOpenFaults, cluster.Name, len(added)-keep)
+			notRecorded[rule.Name] += int32(len(added) - keep)
 			added = added[:keep]
 		}
 		open = append(open, added...)
@@ -348,6 +352,9 @@ func (e *FaultEngine) syncCluster(ctx context.Context, cluster *v1.Cluster, rule
 	}
 	sort.SliceStable(open, func(i, j int) bool { return open[i].fault.Name < open[j].fault.Name })
 	decideIsolation(cluster.Name, nodes, open, silences)
+	if err := e.recordAffected(ctx, cluster.Name, open); err != nil {
+		return fmt.Errorf("list the workloads: %w", err)
+	}
 	var errs []error
 	for _, o := range open {
 		if err := e.save(ctx, cluster.Name, o, now); err != nil {
@@ -355,6 +362,43 @@ func (e *FaultEngine) syncCluster(ctx context.Context, cluster *v1.Cluster, rule
 		}
 	}
 	return errors.Join(errs...)
+}
+
+// recordAffected notes, in each new Fault, the workloads that run on its node now. Whoever tells the owners looks at them
+// again, when it is known whether the node came back.
+func (e *FaultEngine) recordAffected(ctx context.Context, cluster string, open []*openFault) error {
+	on := map[string][]*openFault{}
+	for _, o := range open {
+		if o.fault.UID == "" && o.end == "" {
+			on[o.node.Name] = append(on[o.node.Name], o)
+		}
+	}
+	if len(on) == 0 {
+		return nil
+	}
+	workloads := &v1.WorkloadList{}
+	if err := e.client.List(ctx, workloads); err != nil {
+		return err
+	}
+	sort.Slice(workloads.Items, func(i, j int) bool { return workloads.Items[i].Name < workloads.Items[j].Name })
+	for i := range workloads.Items {
+		w := &workloads.Items[i]
+		if w.IsEnd() || v1.GetClusterId(w) != cluster {
+			continue
+		}
+		for node, faults := range on {
+			if !commonworkload.RunsOnNode(w, node) {
+				continue
+			}
+			for _, o := range faults {
+				if o.status.AffectedCount++; len(o.status.Affected) < maxAffected {
+					o.status.Affected = append(o.status.Affected, v1.FaultAffectedWorkload{ID: w.Name, UID: string(w.UID), Kind: w.SpecKind(),
+						Workspace: w.Spec.Workspace, OwnerID: v1.GetUserId(w), Owner: v1.GetUserName(w), Unattended: commonworkload.IsUnattended(w)})
+				}
+			}
+		}
+	}
+	return nil
 }
 
 // judge reads the signals of a rule on a node and returns its Fault as they leave it, nil when there is none. A Fault

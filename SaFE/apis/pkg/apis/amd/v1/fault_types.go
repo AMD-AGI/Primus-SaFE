@@ -156,6 +156,25 @@ type FaultSignal struct {
 	Alerts []string `json:"alerts,omitempty"`
 }
 
+// FaultAffectedWorkload is a workload that ran on a node when its Fault began.
+type FaultAffectedWorkload struct {
+	ID string `json:"id"`
+	// +optional
+	UID string `json:"uid,omitempty"`
+	// +optional
+	Kind string `json:"kind,omitempty"`
+	// +optional
+	Workspace string `json:"workspace,omitempty"`
+	// +optional
+	OwnerID string `json:"ownerId,omitempty"`
+	// +optional
+	Owner string `json:"owner,omitempty"`
+	// Unattended is set for one its owner is not told of, since whoever made it looks after it: a sandbox, a runner of a
+	// scale set, or a workload of an OpsJob.
+	// +optional
+	Unattended bool `json:"unattended,omitempty"`
+}
+
 type FaultStatus struct {
 	// The status of fault, e.g. Succeeded, Failed
 	Phase FaultPhase `json:"phase,omitempty"`
@@ -177,6 +196,13 @@ type FaultStatus struct {
 	IsolatedAt *metav1.Time `json:"isolatedAt,omitempty"`
 	// +optional
 	ReleasedAt *metav1.Time `json:"releasedAt,omitempty"`
+	// Affected are the workloads that ran on the node when the Fault began, at most 100; AffectedCount counts the others too.
+	// +optional
+	// +listType=map
+	// +listMapKey=id
+	Affected []FaultAffectedWorkload `json:"affected,omitempty"`
+	// +optional
+	AffectedCount int32 `json:"affectedCount,omitempty"`
 	// EndReason is why the Fault ended: Recovered, Stopped or RuleDisabled. It is written before the object is deleted.
 	// +optional
 	EndReason string `json:"endReason,omitempty"`

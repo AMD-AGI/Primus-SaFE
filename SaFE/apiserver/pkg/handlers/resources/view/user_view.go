@@ -109,11 +109,17 @@ type PatchUserRequest struct {
 type UserSettingsResponse struct {
 	// Whether email notification is enabled for this user
 	EnableNotification bool `json:"enableNotification"`
+	// Whether the user is told of the trouble the platform has with the user's workloads: one was ended by the platform, or
+	// its node has a fault. null while the user has not chosen, which means PlatformNoticeDefault
+	PlatformNotice        *bool `json:"platformNotice"`
+	PlatformNoticeDefault bool  `json:"platformNoticeDefault"`
 }
 
 type UpdateUserSettingsRequest struct {
 	// Whether to enable email notification for workload status changes
 	EnableNotification *bool `json:"enableNotification,omitempty"`
+	// true or false, or null to take back the choice; left out, it stays as it is
+	PlatformNotice json.RawMessage `json:"platformNotice,omitempty"`
 }
 
 type UserLoginRequest struct {

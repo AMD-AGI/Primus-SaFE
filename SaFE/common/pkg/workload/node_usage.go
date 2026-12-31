@@ -11,6 +11,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 
 	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
+	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/common"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/quantity"
 )
 
@@ -180,4 +181,35 @@ func podCountsEqual(a, b map[string]int) bool {
 		}
 	}
 	return true
+}
+
+// RunsOnNode reports whether a workload has a running pod on an admin node.
+func RunsOnNode(w *v1.Workload, adminNode string) bool {
+	if len(w.Status.NodeUsage) > 0 {
+		for i := range w.Status.NodeUsage {
+			if u := &w.Status.NodeUsage[i]; u.Node == adminNode {
+				for _, n := range u.Running {
+					if n > 0 {
+						return true
+					}
+				}
+			}
+		}
+		return false
+	}
+	for i := range w.Status.Pods {
+		if p := &w.Status.Pods[i]; p.AdminNodeName == adminNode && v1.IsPodRunning(p) {
+			return true
+		}
+	}
+	return false
+}
+
+// agentSandboxLabel is on the RayJobs that are a sandbox of the Agent Sandbox service.
+const agentSandboxLabel = "agent-sandbox.io/sandbox-id"
+
+// IsUnattended reports whether whoever made a workload looks after it, rather than its owner: a sandbox, a runner of a
+// scale set, or a workload of an OpsJob.
+func IsUnattended(w *v1.Workload) bool {
+	return w.SpecKind() == common.SandboxKind || IsCICDEphemeralRunner(w) || IsOpsJob(w) || v1.GetLabel(w, agentSandboxLabel) != ""
 }

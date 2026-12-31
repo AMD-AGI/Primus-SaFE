@@ -28,8 +28,10 @@ import (
 
 	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
 	"github.com/AMD-AIG-AIMA/SAFE/apiserver/pkg/handlers/resources/view"
+	commonconfig "github.com/AMD-AIG-AIMA/SAFE/common/pkg/config"
 	dbclient "github.com/AMD-AIG-AIMA/SAFE/common/pkg/database/client"
 	mock_client "github.com/AMD-AIG-AIMA/SAFE/common/pkg/database/client/mock"
+	dbmodel "github.com/AMD-AIG-AIMA/SAFE/common/pkg/database/client/model"
 	dbutils "github.com/AMD-AIG-AIMA/SAFE/common/pkg/database/utils"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/dataplaneclient"
 	commonfaults "github.com/AMD-AIG-AIMA/SAFE/common/pkg/faults"
@@ -79,6 +81,7 @@ func faultRows() (rows []*dbclient.Fault, want map[string][2]string) {
 			OwnerID: "u1", Cause: v1.FailurePreempted, EndedAt: faultAt}}, v1.FaultStatus{EndReason: v1.FaultEndWorkloadEnded}, true),
 		old, &oldEnded,
 	}
+	rows[0].Detail = dbutils.NullString(strings.Replace(rows[0].Detail.String, "{", `{"affected":[{"id":"w9","workspace":"ws1","ownerId":"u1"},{"id":"w8","workspace":"ws2","ownerId":"u2"}],"affectedCount":2,`, 1))
 	return rows, map[string][2]string{"isolated": {"Open", "Isolated"}, "observed": {"Recovering", "Observed"}, "waiting": {"Open", "Waiting"}, "waited": {"Resolved", "None"},
 		"ended": {"Resolved", "Released"}, "stopped": {"Closed", "Released"}, "light": {"Open", "None"}, "workload": {"Resolved", "None"},
 		"old": {"Open", "Isolated"}, "old-ended": {"Resolved", "Released"}}
@@ -137,6 +140,10 @@ func TestGetFault(t *testing.T) {
 	h, admin, _ := newAlertCenterHandler(t, db, nodeIn("ws1"), rule)
 	rows, _ := faultRows()
 	db.EXPECT().SelectFaults(gomock.Any(), gomock.Any(), gomock.Any(), 1, 0).Return(rows[:1], nil).Times(2)
+	db.EXPECT().ListDeliveries(gomock.Any(), gomock.Any(), dbclient.DeliveryFilter{Name: "isolated", Kind: "fault", Limit: maxFaultDeliveries}).Return([]*dbmodel.Notification{
+		{ID: 2, Name: "isolated", Kind: "fault", SentAt: faultAt.Time, Data: dbmodel.ExtType{"workloadId": "w9", "notice": "StillRunning"}},
+		{ID: 1, Name: "isolated", Kind: "fault", Channel: "ops", SentAt: faultAt.Time, Data: dbmodel.ExtType{"state": "firing"}},
+	}, int64(2), nil).Times(2)
 	resolved := faultAt.Add(10 * time.Minute)
 	reader := &fakeFaultReader{list: &dataplaneclient.AlertList{Items: []dataplaneclient.Alert{
 		{AlertName: "gpu-lost", FiredAt: faultAt.Time, ResolvedAt: &resolved, Labels: map[string]string{"rule": "gpu-lost", v1.FaultSourceLabel: "m", "node": "n1"}},
@@ -150,6 +157,10 @@ func TestGetFault(t *testing.T) {
 	require.Equal(t, http.StatusOK, rsp.Code, rsp.Body.String())
 	got := decodeAs[view.FaultDetail](t, rsp.Body.Bytes())
 	assert.Equal(t, "24h", got.RecoverAfter)
+	assert.Len(t, got.Deliveries, 2)
+	assert.Equal(t, []string{"", "isolated"}, []string{got.Deliveries[0].AlertID, got.Deliveries[0].FaultID})
+	assert.Equal(t, 2, got.AffectedWorkloadCount)
+	assert.Equal(t, []string{"StillRunning", ""}, []string{got.AffectedWorkloads[0].OwnerNotice, got.AffectedWorkloads[1].OwnerNotice}, "the notifications are off")
 	require.Len(t, got.Signals, 1)
 	assert.True(t, got.Signals[0].Lost)
 	assert.Equal(t, []view.AlertEvent{{State: "resolved", Time: formatTime(resolved)}, {State: "firing", Time: formatTime(faultAt.Time)}}, got.Signals[0].History)
@@ -170,6 +181,54 @@ type fakeFaultReader struct {
 func (f *fakeFaultReader) ListAlerts(_ context.Context, opts dataplaneclient.ListAlertsOptions) (*dataplaneclient.AlertList, error) {
 	f.opts = opts
 	return f.list, f.err
+}
+
+func TestWhatTheOwnersWereTold(t *testing.T) {
+	commonconfig.SetValue("notification.faults", "true")
+	t.Cleanup(func() { commonconfig.SetValue("notification.faults", "false") })
+	off := member()
+	off.Annotations = map[string]string{v1.UserPlatformNoticeAnnotation: "false"}
+	h, _, _ := newAlertCenterHandler(t, nil, off)
+	rule := &v1.FaultRule{Spec: v1.FaultRuleSpec{Notification: &v1.FaultNotification{Owners: true}}}
+	workloads := []v1.FaultAffectedWorkload{{ID: "a", OwnerID: "u"}, {ID: "b", OwnerID: "member"}, {ID: "c", Unattended: true}}
+	notices := func(state string, began time.Time) (out []string) {
+		item := view.FaultResponseItem{State: state, StartTime: formatTime(began)}
+		for _, w := range h.affectedWorkloads(context.Background(), &item, &commonfaults.Detail{}, rule, workloads, nil) {
+			out = append(out, w.OwnerNotice)
+		}
+		return out
+	}
+	assert.Equal(t, []string{"Pending", "OptedOut", "NotNeeded"}, notices("Open", alertNow.Add(-5*time.Minute)))
+	assert.Equal(t, []string{"NotNeeded", "OptedOut", "NotNeeded"}, notices("Open", alertNow.Add(-20*time.Minute)))
+	assert.Equal(t, []string{"NotNeeded", "OptedOut", "NotNeeded"}, notices("Resolved", alertNow.Add(-5*time.Minute)))
+
+	d := &commonfaults.Detail{Affected: []v1.FaultAffectedWorkload{{ID: "a", Workspace: "ws1", OwnerID: "u1"}, {ID: "b", Workspace: "ws1", OwnerID: "u2"}, {ID: "c", Workspace: "ws2"}}, AffectedCount: 300}
+	for want, v := range map[int]*alertViewer{300: {admin: true}, 2: {workspaces: map[string]bool{"ws1": true}}, 1: {workspaces: map[string]bool{"ws1": true}, own: "u2"}} {
+		_, n := affectedFor(d, v)
+		assert.Equal(t, want, n)
+	}
+}
+
+func TestPlatformNoticeSetting(t *testing.T) {
+	h, admin, _ := newAlertCenterHandler(t, nil)
+	get := func() view.UserSettingsResponse {
+		rsp := call(t, h.GetUserSettings, admin, http.MethodGet, admin.Name, "", nil, nil)
+		require.Equal(t, http.StatusOK, rsp.Code, rsp.Body.String())
+		return decodeAs[view.UserSettingsResponse](t, rsp.Body.Bytes())
+	}
+	put := func(body map[string]any) int {
+		return call(t, h.UpdateUserSettings, admin, http.MethodPut, admin.Name, "", nil, body).Code
+	}
+	assert.Nil(t, get().PlatformNotice)
+	assert.True(t, get().PlatformNoticeDefault)
+	require.Equal(t, http.StatusOK, put(map[string]any{"platformNotice": false}))
+	require.Equal(t, http.StatusOK, put(map[string]any{"enableNotification": true}))
+	assert.Equal(t, ptr.To(false), get().PlatformNotice, "left as it was")
+	assert.True(t, get().EnableNotification)
+	require.Equal(t, http.StatusOK, put(map[string]any{"platformNotice": nil}))
+	assert.Nil(t, get().PlatformNotice)
+	assert.True(t, get().EnableNotification)
+	assert.Equal(t, http.StatusBadRequest, put(map[string]any{"platformNotice": "x"}))
 }
 
 func TestSummarizeFaults(t *testing.T) {
@@ -294,6 +353,7 @@ func TestFaultFiltersOnPostgres(t *testing.T) {
 	assert.Equal(t, is("workload"), list(view.ListFaultRequest{SubjectKind: "Workload"}))
 	assert.Len(t, list(view.ListFaultRequest{SubjectKind: "Node"}), len(rows)-1)
 	assert.Equal(t, is("workload"), list(view.ListFaultRequest{WorkloadId: "w1"}))
+	assert.Equal(t, is("isolated"), list(view.ListFaultRequest{WorkloadId: "w9"}), "a workload on the node of a fault")
 	assert.Equal(t, is("workload"), list(view.ListFaultRequest{Workspace: "ws1"}))
 	assert.Len(t, list(view.ListFaultRequest{Workspace: "ws2"}), len(rows)-1)
 	assert.Len(t, list(view.ListFaultRequest{Node: "n1"}), len(rows)-1, "by its name on the cluster")

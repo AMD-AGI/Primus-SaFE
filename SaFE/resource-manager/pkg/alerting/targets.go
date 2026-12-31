@@ -97,20 +97,58 @@ func (d *Dispatcher) targets(ctx context.Context, alert *v1.Alert, rule *v1.Aler
 			names, ruleTemplate = n.Channels, n.Template
 		}
 	} else if alert.Status.Labels["rule"] == "" {
-		channels := &v1.NotificationChannelList{}
-		if err := d.client.List(ctx, channels, client.MatchingLabels{v1.NotificationChannelDefaultLabel: "true"}); err != nil {
+		var err error
+		if names, err = d.defaultChannels(ctx); err != nil {
 			return nil, err
 		}
-		for i := range channels.Items {
-			names = append(names, channels.Items[i].Name)
-		}
-		sort.Strings(names)
 	}
+	out, err := d.channelTargets(ctx, names, ruleTemplate, alert.Status.Rule)
+	if err != nil {
+		return nil, err
+	}
+	if d.cfg.WorkloadRecipients && alert.Status.Subject.Kind == v1.AlertSubjectWorkload && alert.Status.Subject.ID != "" {
+		emails, err := d.workloadRecipients(ctx, alert.Status.Subject.ID)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, emailTargets(emails)...)
+	}
+	return out, nil
+}
+
+// emailTargets are the destinations of a message to each address, with the built-in template.
+func emailTargets(emails []string) []target {
+	format, body := alerting.BuiltinTemplate(v1.NotificationChannelEmail)
+	var out []target
+	for _, email := range emails {
+		out = append(out, target{destination: "email/" + email, channelType: v1.NotificationChannelEmail,
+			recipients: []string{email}, format: format, body: body})
+	}
+	return out
+}
+
+// defaultChannels are the names of the channels an alert or a fault without channels of its own is sent to.
+func (d *Dispatcher) defaultChannels(ctx context.Context) ([]string, error) {
+	channels := &v1.NotificationChannelList{}
+	if err := d.client.List(ctx, channels, client.MatchingLabels{v1.NotificationChannelDefaultLabel: "true"}); err != nil {
+		return nil, err
+	}
+	var names []string
+	for i := range channels.Items {
+		names = append(names, channels.Items[i].Name)
+	}
+	sort.Strings(names)
+	return names, nil
+}
+
+// channelTargets are the destinations of the channels of names that exist and are enabled, each with the rule's
+// template, else its own, else the built-in one of its type.
+func (d *Dispatcher) channelTargets(ctx context.Context, names []string, ruleTemplate, rule string) ([]target, error) {
 	var out []target
 	for _, name := range names {
 		ch := &v1.NotificationChannel{}
 		if err := d.client.Get(ctx, client.ObjectKey{Name: name}, ch); apierrors.IsNotFound(err) {
-			klog.V(2).Infof("[alert-dispatch] channel %s of rule %s does not exist", name, alert.Status.Rule)
+			klog.V(2).Infof("[alert-dispatch] channel %s of rule %s does not exist", name, rule)
 			continue
 		} else if err != nil {
 			return nil, err
@@ -127,17 +165,6 @@ func (d *Dispatcher) targets(ctx context.Context, alert *v1.Alert, rule *v1.Aler
 			return nil, err
 		}
 		out = append(out, t)
-	}
-	if d.cfg.WorkloadRecipients && alert.Status.Subject.Kind == v1.AlertSubjectWorkload && alert.Status.Subject.ID != "" {
-		emails, err := d.workloadRecipients(ctx, alert.Status.Subject.ID)
-		if err != nil {
-			return nil, err
-		}
-		format, body := alerting.BuiltinTemplate(v1.NotificationChannelEmail)
-		for _, email := range emails {
-			out = append(out, target{destination: "email/" + email, channelType: v1.NotificationChannelEmail,
-				recipients: []string{email}, format: format, body: body})
-		}
 	}
 	return out, nil
 }
@@ -223,8 +250,13 @@ func (d *Dispatcher) workloadRecipients(ctx context.Context, id string) ([]strin
 	} else if err != nil {
 		return nil, err
 	}
-	users := []string{v1.GetUserId(workload)}
-	if ws := workload.Spec.Workspace; ws != "" {
+	return d.ownerEmails(ctx, v1.GetUserId(workload), workload.Spec.Workspace, func(u *v1.User) bool { return v1.IsUserEnableNotification(u) })
+}
+
+// ownerEmails are the e-mail addresses of a workload's owner and the managers of its workspace, of those takes keeps.
+func (d *Dispatcher) ownerEmails(ctx context.Context, owner, ws string, takes func(*v1.User) bool) ([]string, error) {
+	users := []string{owner}
+	if ws != "" {
 		workspace := &v1.Workspace{}
 		if err := d.client.Get(ctx, client.ObjectKey{Name: ws}, workspace); err == nil {
 			users = append(users, workspace.Spec.Managers...)
@@ -245,7 +277,7 @@ func (d *Dispatcher) workloadRecipients(ctx context.Context, id string) ([]strin
 			return nil, err
 		}
 		email := v1.GetUserEmail(user)
-		if email == "" || seen[email] || !v1.IsUserEnableNotification(user) {
+		if email == "" || seen[email] || !takes(user) {
 			continue
 		}
 		seen[email] = true

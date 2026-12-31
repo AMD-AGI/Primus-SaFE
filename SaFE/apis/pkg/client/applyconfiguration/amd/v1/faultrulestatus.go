@@ -16,6 +16,8 @@ type FaultRuleStatusApplyConfiguration struct {
 	ObservedGeneration *int64 `json:"observedGeneration,omitempty"`
 	// SignalsWithoutSubject is how many signals make no Fault, because they name no node or workload SaFE knows.
 	SignalsWithoutSubject *int32 `json:"signalsWithoutSubject,omitempty"`
+	// FaultsNotRecorded is how many Faults are left out because the rule has as many open ones on a cluster as it may.
+	FaultsNotRecorded *int32 `json:"faultsNotRecorded,omitempty"`
 }
 
 // FaultRuleStatusApplyConfiguration constructs a declarative configuration of the FaultRuleStatus type for use with
@@ -50,5 +52,13 @@ func (b *FaultRuleStatusApplyConfiguration) WithObservedGeneration(value int64) 
 // If called multiple times, the SignalsWithoutSubject field is set to the value of the last call.
 func (b *FaultRuleStatusApplyConfiguration) WithSignalsWithoutSubject(value int32) *FaultRuleStatusApplyConfiguration {
 	b.SignalsWithoutSubject = &value
+	return b
+}
+
+// WithFaultsNotRecorded sets the FaultsNotRecorded field in the declarative configuration to the given value
+// and returns the receiver, so that objects can be built by chaining "With" function invocations.
+// If called multiple times, the FaultsNotRecorded field is set to the value of the last call.
+func (b *FaultRuleStatusApplyConfiguration) WithFaultsNotRecorded(value int32) *FaultRuleStatusApplyConfiguration {
+	b.FaultsNotRecorded = &value
 	return b
 }

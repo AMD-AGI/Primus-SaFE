@@ -51,7 +51,7 @@ func (c *Client) UpdateNotification(ctx context.Context, data *model.Notificatio
 	return err
 }
 
-// DeliveryFilter selects delivery records: by name (the alert's id), channel, status (pending, sent or failed),
+// DeliveryFilter selects delivery records: by name (the id of the alert or the fault), channel, status (pending, sent or failed),
 // kind and creation time. Zero values do not filter.
 type DeliveryFilter struct {
 	Name    string
@@ -115,7 +115,7 @@ func (c *Client) ListNotificationsByName(ctx context.Context, topic, name string
 func (c *Client) DeleteNotificationsBefore(ctx context.Context, topic string, before, openBefore time.Time, limit int) (int64, error) {
 	res := c.gorm.WithContext(ctx).Exec(`DELETE FROM notification WHERE id IN (
 		SELECT n.id FROM notification n WHERE n.topic = ? AND n.created_at < ? AND n.sent_at <> ?
-		  AND (n.created_at < ? OR n.kind IS DISTINCT FROM 'alert' OR n.data->>'state' IS DISTINCT FROM 'firing'
+		  AND (n.created_at < ? OR COALESCE(n.kind, '') NOT IN ('alert', 'fault') OR n.data->>'state' IS DISTINCT FROM 'firing'
 		       OR EXISTS (SELECT 1 FROM notification r WHERE r.topic = n.topic AND r.name = n.name
 		                  AND r.data->>'state' = 'resolved' AND r.data->>'firing' = n.data->>'firing'))
 		LIMIT ?)`,

@@ -361,6 +361,12 @@ notification:
   # E-mail each firing alert about a SaFE workload to its owner and the managers of its workspace, one message per
   # alert, besides the alert rule's channels.
   alert_workload_recipients: false
+  # Notify of the faults: the channels of their rules, or the default channels, and the owners of the workloads. While it is
+  # off the faults are only recorded.
+  faults: false
+  # Whether a user who has not chosen (platformNotice of the user settings) is told when the platform ended one of the
+  # user's workloads, or the node of one has a fault.
+  platform_notice_default: true
   # Seconds the alerts of one rule are gathered into one notification per channel or recipient; 0 sends each alert on
   # its own. Webhook channels always get one notification per alert.
   alert_group_wait_second: 30
