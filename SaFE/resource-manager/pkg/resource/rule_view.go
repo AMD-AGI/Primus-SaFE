@@ -13,6 +13,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
+	commonfaults "github.com/AMD-AIG-AIMA/SAFE/common/pkg/faults"
+	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/promql"
 )
 
 // clusterRule is a rule the AlertRuleController renders into data-plane clusters: an AlertRule or a FaultRule. The two
@@ -33,6 +35,8 @@ type clusterRule interface {
 	observe()
 	// syncTo writes the rule into a data plane as it is on that cluster.
 	syncTo(ctx context.Context, d dataPlane, cluster string) error
+	// metrics are the names of the metrics it reads.
+	metrics() []string
 }
 
 type alertRuleView struct{ rule *v1.AlertRule }
@@ -42,7 +46,7 @@ func newAlertRuleView() clusterRule { return alertRuleView{&v1.AlertRule{}} }
 func (v alertRuleView) object() client.Object                  { return v.rule }
 func (v alertRuleView) copy() clusterRule                      { return alertRuleView{v.rule.DeepCopy()} }
 func (v alertRuleView) finalizer() string                      { return v1.AlertRuleFinalizer }
-func (v alertRuleView) runsOn(string) bool                     { return true }
+func (v alertRuleView) runsOn(cluster string) bool             { return !v.rule.SpecFor(cluster).Disabled }
 func (v alertRuleView) clusters() *[]v1.AlertRuleClusterStatus { return &v.rule.Status.Clusters }
 func (v alertRuleView) status() any                            { return v.rule.Status }
 func (v alertRuleView) observe()                               { v.rule.Status.ObservedGeneration = v.rule.Generation }
@@ -59,15 +63,36 @@ func (v alertRuleView) list(ctx context.Context, c client.Reader) ([]string, err
 	return names, nil
 }
 
+// selector is nil for an outcome rule, which the job-manager evaluates. A disabled rule is not left out here, since an
+// override may enable it on a cluster.
 func (v alertRuleView) selector() *v1.SuiteClusterSelector {
-	if v.rule.Spec.Disabled {
+	if v.rule.Spec.Type == v1.AlertRuleOutcome {
 		return nil
 	}
 	return &v.rule.Spec.Clusters
 }
 
 func (v alertRuleView) syncTo(ctx context.Context, d dataPlane, cluster string) error {
-	return d.sync(ctx, v.rule, cluster)
+	rule := v.rule.DeepCopy()
+	rule.Spec = *v.rule.SpecFor(cluster)
+	if m := rule.Spec.Metric; m != nil {
+		if kinds := commonfaults.KindsOf(rule.Spec.Workloads); kinds != nil {
+			expr, _, err := promql.LimitToKinds(m.Expr, kinds)
+			if err != nil {
+				return fmt.Errorf("limit the expression to the workloads: %w", err)
+			}
+			m.Expr = expr
+		}
+	}
+	return d.sync(ctx, rule, cluster)
+}
+
+func (v alertRuleView) metrics() []string {
+	if v.rule.Spec.Metric == nil {
+		return nil
+	}
+	names, _ := promql.Metrics(v.rule.Spec.Metric.Expr)
+	return names
 }
 
 type faultRuleView struct{ rule *v1.FaultRule }
@@ -139,6 +164,17 @@ func (v faultRuleView) syncTo(ctx context.Context, d dataPlane, cluster string) 
 		return fmt.Errorf("apply the log rule: %w", err)
 	}
 	return nil
+}
+
+func (v faultRuleView) metrics() []string {
+	var out []string
+	for _, s := range v.rule.Spec.Sources {
+		if s.Metric != nil {
+			names, _ := promql.Metrics(s.Metric.Expr)
+			out = append(out, names...)
+		}
+	}
+	return out
 }
 
 // faultMetricRule is the vmalert rule of a metric signal.

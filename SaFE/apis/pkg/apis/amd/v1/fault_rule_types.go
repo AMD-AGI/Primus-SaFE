@@ -10,7 +10,6 @@ import (
 	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/labels"
 )
 
 const (
@@ -334,16 +333,17 @@ func (o *FaultRuleOverride) applyTo(spec *FaultRuleSpec) {
 	}
 }
 
+// SendsTo reports whether the rule names a channel, on some cluster at least.
+func (r *FaultRule) SendsTo(channel string) bool {
+	if n := r.Spec.Notification; n != nil && slices.Contains(n.Channels, channel) {
+		return true
+	}
+	return slices.ContainsFunc(r.Spec.Overrides, func(o FaultRuleOverride) bool { return slices.Contains(o.Channels, channel) })
+}
+
 // SelectsCluster reports whether the rule applies to a cluster that is not being deleted.
 func (r *FaultRule) SelectsCluster(cluster *Cluster) bool {
-	if !cluster.DeletionTimestamp.IsZero() || cluster.IsInDeletion() {
-		return false
-	}
-	if r.Spec.Clusters.Selector == nil {
-		return slices.Contains(r.Spec.Clusters.Names, cluster.Name)
-	}
-	selector, err := metav1.LabelSelectorAsSelector(r.Spec.Clusters.Selector)
-	return err == nil && selector.Matches(labels.Set(cluster.Labels))
+	return r.Spec.Clusters.selectsLive(cluster)
 }
 
 // Source is the signal of a name, nil when the rule has none of it.

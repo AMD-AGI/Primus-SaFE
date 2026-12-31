@@ -54,6 +54,8 @@ func ForKind(kind schema.GroupVersionKind) interface{} {
 		return &amdv1.AlertRuleApplyConfiguration{}
 	case v1.SchemeGroupVersion.WithKind("AlertRuleClusterStatus"):
 		return &amdv1.AlertRuleClusterStatusApplyConfiguration{}
+	case v1.SchemeGroupVersion.WithKind("AlertRuleOverride"):
+		return &amdv1.AlertRuleOverrideApplyConfiguration{}
 	case v1.SchemeGroupVersion.WithKind("AlertRuleSpec"):
 		return &amdv1.AlertRuleSpecApplyConfiguration{}
 	case v1.SchemeGroupVersion.WithKind("AlertRuleStatus"):
@@ -214,6 +216,8 @@ func ForKind(kind schema.GroupVersionKind) interface{} {
 		return &amdv1.OpsJobSpecApplyConfiguration{}
 	case v1.SchemeGroupVersion.WithKind("OpsJobStatus"):
 		return &amdv1.OpsJobStatusApplyConfiguration{}
+	case v1.SchemeGroupVersion.WithKind("OutcomeRule"):
+		return &amdv1.OutcomeRuleApplyConfiguration{}
 	case v1.SchemeGroupVersion.WithKind("Parameter"):
 		return &amdv1.ParameterApplyConfiguration{}
 	case v1.SchemeGroupVersion.WithKind("PhaseExpression"):

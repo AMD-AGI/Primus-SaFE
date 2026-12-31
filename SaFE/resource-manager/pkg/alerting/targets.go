@@ -86,7 +86,8 @@ type target struct {
 
 // targets are the destinations of an alert: the channels of its rule, or the default channels for an alert that
 // does not come from an AlertRule, each with the rule's template, else the channel's, else the built-in one of its
-// type; and, for an alert about a SaFE Workload, its owner and the managers of its workspace by e-mail. An alert of
+// type; and, unless the rule says no, for an alert about a SaFE Workload its owner and the managers of its workspace by
+// e-mail, and for one about a workspace its managers. An alert of
 // an AlertRule that was deleted, which carries the rule label the alert controller renders, has no channel: it
 // does not fall back to the default ones.
 func (d *Dispatcher) targets(ctx context.Context, alert *v1.Alert, rule *v1.AlertRule) ([]target, error) {
@@ -106,8 +107,8 @@ func (d *Dispatcher) targets(ctx context.Context, alert *v1.Alert, rule *v1.Aler
 	if err != nil {
 		return nil, err
 	}
-	if d.cfg.WorkloadRecipients && alert.Status.Subject.Kind == v1.AlertSubjectWorkload && alert.Status.Subject.ID != "" {
-		emails, err := d.workloadRecipients(ctx, alert.Status.Subject.ID)
+	if d.cfg.WorkloadRecipients && (rule == nil || rule.Spec.Notification.TellsOwners()) {
+		emails, err := d.alertOwners(ctx, alert)
 		if err != nil {
 			return nil, err
 		}
@@ -241,16 +242,29 @@ func (d *Dispatcher) template(ctx context.Context, ch *v1.NotificationChannel, r
 	return format, body, nil
 }
 
-// workloadRecipients are the e-mail addresses of a workload's owner and the managers of its workspace who take
-// notifications; none when the workload is gone.
-func (d *Dispatcher) workloadRecipients(ctx context.Context, id string) ([]string, error) {
+// alertOwners are the e-mail addresses of the owner of the workload an alert is about and the managers of its workspace, or
+// of the managers of the workspace it is about; none when the workload is gone. A critical alert is of the kind the
+// platform's notices are, which a user takes unless the user, or the installation, says no; for the others the user has to
+// have notifications on.
+func (d *Dispatcher) alertOwners(ctx context.Context, alert *v1.Alert) ([]string, error) {
+	takes := func(u *v1.User) bool { return v1.IsUserEnableNotification(u) }
+	if alert.Status.Severity == string(v1.AlertSeverityCritical) {
+		takes = func(u *v1.User) bool { return v1.TakesPlatformNotice(u, d.cfg.PlatformNotice) }
+	}
+	subject := alert.Status.Subject
+	if subject.Kind == v1.AlertSubjectWorkspace {
+		return d.ownerEmails(ctx, "", subject.Name, takes)
+	}
+	if subject.Kind != v1.AlertSubjectWorkload || subject.ID == "" {
+		return nil, nil
+	}
 	workload := &v1.Workload{}
-	if err := d.client.Get(ctx, client.ObjectKey{Name: id}, workload); apierrors.IsNotFound(err) {
+	if err := d.client.Get(ctx, client.ObjectKey{Name: subject.ID}, workload); apierrors.IsNotFound(err) {
 		return nil, nil
 	} else if err != nil {
 		return nil, err
 	}
-	return d.ownerEmails(ctx, v1.GetUserId(workload), workload.Spec.Workspace, func(u *v1.User) bool { return v1.IsUserEnableNotification(u) })
+	return d.ownerEmails(ctx, v1.GetUserId(workload), workload.Spec.Workspace, takes)
 }
 
 // ownerEmails are the e-mail addresses of a workload's owner and the managers of its workspace, of those takes keeps.
@@ -314,6 +328,8 @@ func templateData(cluster string, alert *v1.Alert, rule *v1.AlertRule, now time.
 		}
 	case st.Subject.Kind == v1.AlertSubjectWorkload:
 		data.SubjectKey, data.SubjectTitle, data.SubjectValue = "workload", "Workload", firstOf(st.Subject.ID, st.Subject.Name, st.Subject.UID)
+	case st.Subject.Kind == v1.AlertSubjectWorkspace:
+		data.SubjectKey, data.SubjectTitle, data.SubjectValue = "workspace", "Workspace", st.Subject.Name
 	case st.Subject.Kind == v1.AlertSubjectNode:
 		data.SubjectKey, data.SubjectTitle, data.SubjectValue = "node", "Node", st.Subject.Name
 	}

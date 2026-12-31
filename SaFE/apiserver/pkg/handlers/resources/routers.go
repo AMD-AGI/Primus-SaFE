@@ -297,6 +297,7 @@ func InitCustomRouters(e *gin.Engine, h *Handler) {
 			alertRules.POST("", middleware.Audit("alertrule", "create"), h.CreateAlertRule)
 			alertRules.POST("/validate", h.ValidateAlertRule)
 			alertRules.PUT(byName, middleware.Audit("alertrule", "update"), h.UpdateAlertRule)
+			alertRules.PUT(byName+"/overrides", middleware.Audit("alertrule", "override"), h.UpdateAlertRuleOverrides)
 			alertRules.DELETE(byName, middleware.Audit("alertrule", "delete"), h.DeleteAlertRule)
 		}
 		faultRules := authGroup.Group("/fault-rules")

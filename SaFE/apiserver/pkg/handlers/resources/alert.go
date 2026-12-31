@@ -228,7 +228,7 @@ func (h *Handler) alertViewer(c *gin.Context) (*alertViewer, error) {
 func (v *alertViewer) empty() bool { return !v.admin && len(v.workspaces) == 0 }
 
 // sees reports whether the viewer may see an alert: an administrator every one, a member those whose subject, a
-// workload or a node, belongs to one of the member's workspaces. A member who reads their own workloads only sees the
+// workload or a node, belongs to one of the member's workspaces, or is one. A member who reads their own workloads only sees the
 // alerts of these, and none of a node: its text can name the Pods of others.
 func (v *alertViewer) sees(item *view.AlertItem) bool {
 	if v.admin {
@@ -238,7 +238,7 @@ func (v *alertViewer) sees(item *view.AlertItem) bool {
 		return false
 	}
 	switch item.Subject.Kind {
-	case v1.AlertSubjectWorkload, v1.AlertSubjectNode:
+	case v1.AlertSubjectWorkload, v1.AlertSubjectNode, v1.AlertSubjectWorkspace:
 		return item.Subject.Workspace != "" && v.workspaces[item.Subject.Workspace]
 	default:
 		return false
@@ -609,7 +609,7 @@ func (h *Handler) activeSilences(ctx context.Context) ([]v1.AlertSilence, error)
 }
 
 // alertRecordOf is an alert as the alert center shows it: a workload alert named by its SaFE workload, a node alert
-// with its node's workspace, and the silences that hold it.
+// with its node's workspace, one that names neither but a workspace by that, and the silences that hold it.
 func alertRecordOf(cluster string, a dataplaneclient.Alert, names *alertNames) alertRecord {
 	fp := a.Fingerprint
 	if len(fp) > 16 {
@@ -635,6 +635,9 @@ func alertRecordOf(cluster string, a dataplaneclient.Alert, names *alertNames) a
 	case a.NodeName != "":
 		item.Subject = view.AlertSubject{Kind: v1.AlertSubjectNode, Name: a.NodeName, Cluster: cluster,
 			Workspace: names.nodes[cluster][a.NodeName]}
+	case a.Labels["workspace"] != "":
+		ws := a.Labels["workspace"]
+		item.Subject = view.AlertSubject{Kind: v1.AlertSubjectWorkspace, Name: ws, Cluster: cluster, Workspace: ws}
 	default:
 		item.Subject = view.AlertSubject{Kind: v1.AlertSubjectCluster, Name: cluster, Cluster: cluster}
 	}

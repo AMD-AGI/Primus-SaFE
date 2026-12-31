@@ -121,7 +121,7 @@ type FaultRuleOptions struct {
 	NodeChecks     []commonfaults.NodeCheck `json:"nodeChecks"`
 	FailureCauses  []v1.FailureCause        `json:"failureCauses"`
 	// OutcomeCauses are those of an alert rule that counts how workloads end.
-	OutcomeCauses  []string              `json:"outcomeCauses"`
+	OutcomeCauses  []v1.OutcomeCause     `json:"outcomeCauses"`
 	LogSources     []LogSourceOption     `json:"logSources"`
 	WorkloadScopes []WorkloadScopeOption `json:"workloadScopes"`
 }

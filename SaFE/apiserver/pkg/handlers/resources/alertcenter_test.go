@@ -28,6 +28,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	kubefake "k8s.io/client-go/kubernetes/fake"
 	k8stesting "k8s.io/client-go/testing"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
@@ -35,6 +36,7 @@ import (
 	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
 	"github.com/AMD-AIG-AIMA/SAFE/apiserver/pkg/handlers/authority"
 	"github.com/AMD-AIG-AIMA/SAFE/apiserver/pkg/handlers/resources/view"
+	apiutils "github.com/AMD-AIG-AIMA/SAFE/apiserver/pkg/utils"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/common"
 	dbclient "github.com/AMD-AIG-AIMA/SAFE/common/pkg/database/client"
 	mockdb "github.com/AMD-AIG-AIMA/SAFE/common/pkg/database/client/mock"
@@ -135,7 +137,8 @@ func TestAlertRuleCRUD(t *testing.T) {
 	require.Equal(t, http.StatusOK, rsp.Code)
 	got := decodeAs[view.AlertRuleItem](t, rsp.Body.Bytes())
 	want := metricRuleRequest("gpu-hang")
-	want.Generation = rule.Generation
+	// Who is told, and the overrides, are always shown.
+	want.Generation, want.Notification.Owners, want.Overrides = rule.Generation, ptr.To(true), &[]view.AlertRuleOverride{}
 	assert.Equal(t, want, got.AlertRuleSpec)
 	assert.Equal(t, []int{2, 1}, []int{got.ClusterCount, got.SyncedCount})
 
@@ -197,7 +200,7 @@ func TestValidateAlertRule(t *testing.T) {
 	h.accessController = &authority.AccessController{Client: h.Client}
 
 	rsp := call(t, h.ValidateAlertRule, admin, http.MethodPost, "", "", nil, view.ValidateAlertRuleRequest{AlertRuleSpec: metricRuleRequest("gpu-hang")})
-	assert.Equal(t, view.ValidateAlertRuleResponse{Valid: true, Errors: []string{}}, decodeAs[view.ValidateAlertRuleResponse](t, rsp.Body.Bytes()))
+	assert.Equal(t, view.ValidateAlertRuleResponse{Valid: true, Errors: []string{}, FieldErrors: []apiutils.FieldError{}}, decodeAs[view.ValidateAlertRuleResponse](t, rsp.Body.Bytes()))
 	list := &v1.AlertRuleList{}
 	require.NoError(t, h.List(context.Background(), list))
 	assert.Empty(t, list.Items, "a dry run creates nothing")
@@ -208,6 +211,7 @@ func TestValidateAlertRule(t *testing.T) {
 		view.ValidateAlertRuleRequest{AlertRuleSpec: bad}).Body.Bytes())
 	assert.False(t, got.Valid)
 	assert.Equal(t, []string{"admission webhook denied the request: AlertRule the rule: spec.metric.expr does not parse"}, got.Errors)
+	assert.Equal(t, []apiutils.FieldError{{Field: "metric.expr", Message: got.Errors[0]}}, got.FieldErrors)
 
 	sample := "Back-off: container was oomkilled"
 	logRule := view.AlertRuleSpec{Name: "oom", Type: v1.AlertRuleLog, Severity: v1.AlertSeverityWarning,
@@ -225,6 +229,7 @@ func TestValidateAlertRule(t *testing.T) {
 		view.ValidateAlertRuleRequest{AlertRuleSpec: logRule, Sample: &sample}).Body.Bytes())
 	assert.False(t, got.Valid)
 	assert.Len(t, got.Errors, 2)
+	assert.Equal(t, []string{"log.window", "log.pattern"}, []string{got.FieldErrors[0].Field, got.FieldErrors[1].Field})
 	assert.Equal(t, "plain", apiErrorMessage(errors.New("plain")))
 }
 
@@ -233,7 +238,7 @@ func TestAlertCenterIsForAdministrators(t *testing.T) {
 	h, _, _ := newAlertCenterHandler(t, nil, member())
 	for name, handler := range map[string]gin.HandlerFunc{
 		"rules": h.ListAlertRule, "rule": h.GetAlertRule, "create rule": h.CreateAlertRule, "update rule": h.UpdateAlertRule,
-		"delete rule": h.DeleteAlertRule, "validate": h.ValidateAlertRule,
+		"delete rule": h.DeleteAlertRule, "validate": h.ValidateAlertRule, "override rule": h.UpdateAlertRuleOverrides,
 		"create silence": h.CreateAlertSilence, "expire": h.ExpireAlertSilence, "delete silence": h.DeleteAlertSilence,
 		"channels": h.ListNotificationChannel, "channel": h.GetNotificationChannel, "create channel": h.CreateNotificationChannel,
 		"update channel": h.UpdateNotificationChannel, "delete channel": h.DeleteNotificationChannel, "test": h.TestNotificationChannel,
@@ -261,7 +266,7 @@ func TestAlertCenterReadOnlyAdministrator(t *testing.T) {
 	}
 	for name, handler := range map[string]gin.HandlerFunc{
 		"create rule": h.CreateAlertRule, "update rule": h.UpdateAlertRule, "delete rule": h.DeleteAlertRule,
-		"validate": h.ValidateAlertRule, "create silence": h.CreateAlertSilence,
+		"validate": h.ValidateAlertRule, "override rule": h.UpdateAlertRuleOverrides, "create silence": h.CreateAlertSilence,
 		"expire": h.ExpireAlertSilence, "delete silence": h.DeleteAlertSilence, "create channel": h.CreateNotificationChannel,
 		"update channel": h.UpdateNotificationChannel, "delete channel": h.DeleteNotificationChannel, "test": h.TestNotificationChannel,
 		"create template": h.CreateNotificationTemplate, "update template": h.UpdateNotificationTemplate,
@@ -722,12 +727,13 @@ func TestPostTest(t *testing.T) {
 func TestNotificationTemplates(t *testing.T) {
 	h, admin, _ := newAlertCenterHandler(t, nil,
 		&v1.NotificationChannel{ObjectMeta: metav1.ObjectMeta{Name: "teams-infra"}, Spec: v1.NotificationChannelSpec{Type: v1.NotificationChannelTeams, DefaultTemplate: "card"}},
-		&v1.AlertRule{ObjectMeta: metav1.ObjectMeta{Name: "gpu-hang"}, Spec: v1.AlertRuleSpec{Notification: &v1.AlertNotification{Template: "card"}}})
+		&v1.AlertRule{ObjectMeta: metav1.ObjectMeta{Name: "gpu-hang"}, Spec: v1.AlertRuleSpec{Notification: &v1.AlertNotification{Template: "card"}}},
+		&v1.FaultRule{ObjectMeta: metav1.ObjectMeta{Name: "node-lost"}, Spec: v1.FaultRuleSpec{Notification: &v1.FaultNotification{Template: "card"}}})
 	body := `{"t":{{.Title | json}}}`
 	rsp := call(t, h.CreateNotificationTemplate, admin, http.MethodPost, "", "", nil,
 		view.NotificationTemplateRequest{Name: "card", ChannelType: v1.NotificationChannelTeams, Format: v1.NotificationTemplateJSON, Body: body})
 	require.Equal(t, http.StatusOK, rsp.Code, rsp.Body.String())
-	assert.Equal(t, []string{"gpu-hang", "teams-infra"}, decodeAs[view.NotificationTemplateItem](t, rsp.Body.Bytes()).References)
+	assert.Equal(t, []string{"gpu-hang", "node-lost", "teams-infra"}, decodeAs[view.NotificationTemplateItem](t, rsp.Body.Bytes()).References)
 	require.Equal(t, http.StatusOK, call(t, h.CreateNotificationTemplate, admin, http.MethodPost, "", "", nil,
 		view.NotificationTemplateRequest{Name: "plain", ChannelType: v1.NotificationChannelWebhook, Body: "{{.Title}}"}).Code)
 	assert.Equal(t, http.StatusBadRequest, call(t, h.CreateNotificationTemplate, admin, http.MethodPost, "", "", nil,

@@ -9,11 +9,9 @@ import (
 	"context"
 	"fmt"
 	"regexp"
-	"slices"
 	"strings"
 	"time"
 
-	"github.com/VictoriaMetrics/metricsql"
 	admissionv1 "k8s.io/api/admission/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -22,6 +20,7 @@ import (
 	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
 	commonerrors "github.com/AMD-AIG-AIMA/SAFE/common/pkg/errors"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/policy"
+	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/promql"
 )
 
 // FaultRuleValidator checks what the CRD schema cannot: that the signals fit the subject and parse, that an override
@@ -134,6 +133,11 @@ func validateRuleWorkloads(spec *v1.FaultRuleSpec) error {
 	if spec.Subject.Kind != v1.FaultSubjectWorkload {
 		return commonerrors.NewBadRequest("spec.workloads: only a rule whose subject is Workload is limited to workload types")
 	}
+	return validateWorkloadTypes(w)
+}
+
+// validateWorkloadTypes checks that the kinds and the scopes are ones SaFE has.
+func validateWorkloadTypes(w *v1.RuleWorkloads) error {
 	for _, kind := range w.Kinds {
 		if !policy.IsKnownKind(kind) {
 			return commonerrors.NewBadRequest(fmt.Sprintf("spec.workloads.kinds: %q is not a workload kind; one of %s", kind, strings.Join(policy.Kinds(), ", ")))
@@ -159,8 +163,12 @@ func validateFaultSource(subject v1.FaultSubjectKind, s *v1.FaultSource, field s
 	}
 	switch {
 	case s.Metric != nil:
-		if _, err := metricsql.Parse(s.Metric.Expr); err != nil {
-			return bad(".metric.expr", "does not parse: %v", err)
+		if err := validateExpr(field+".metric.expr", s.Metric.Expr); err != nil {
+			return err
+		}
+		label := map[v1.FaultSubjectKind]string{v1.FaultSubjectNode: "node", v1.FaultSubjectWorkload: "workload_id"}[subject]
+		if lacks, err := promql.LacksLabel(s.Metric.Expr, label); err == nil && lacks {
+			return bad(".metric.expr", "the result has no %s label, which subject.kind %s needs", label, subject)
 		}
 		if d := s.Metric.For; d != nil && d.Duration < 0 {
 			return bad(".metric.for", "is negative")
@@ -208,14 +216,8 @@ func validateRecoverAfter(field, value string) error {
 func (v *FaultRuleValidator) validateOverride(ctx context.Context, spec *v1.FaultRuleSpec, i int) error {
 	o, field := &spec.Overrides[i], fmt.Sprintf("spec.overrides[%d]", i)
 	for j := range i {
-		before := &spec.Overrides[j]
-		if len(o.Clusters) == 0 && len(before.Clusters) == 0 {
-			return commonerrors.NewBadRequest(fmt.Sprintf("%s: overrides[%d] is for every cluster already", field, j))
-		}
-		for _, c := range o.Clusters {
-			if slices.Contains(before.Clusters, c) {
-				return commonerrors.NewBadRequest(fmt.Sprintf("%s.clusters: %s is in overrides[%d] already", field, c, j))
-			}
+		if err := overridesOverlap(field, j, o.Clusters, spec.Overrides[j].Clusters); err != nil {
+			return err
 		}
 	}
 	if err := validateRecoverAfter(field+".recoverAfter", o.RecoverAfter); err != nil {

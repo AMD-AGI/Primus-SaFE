@@ -17,7 +17,6 @@ import (
 	"text/template/parse"
 	"time"
 
-	"github.com/VictoriaMetrics/metricsql"
 	admissionv1 "k8s.io/api/admission/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -30,6 +29,7 @@ import (
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/alerting"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/common"
 	commonerrors "github.com/AMD-AIG-AIMA/SAFE/common/pkg/errors"
+	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/promql"
 )
 
 // alertLabelName is what an alert label may be named, as in Prometheus.
@@ -84,8 +84,19 @@ func (v *AlertRuleValidator) validate(ctx context.Context, spec *v1.AlertRuleSpe
 		}
 	}
 	if spec.Metric != nil {
-		if _, err := metricsql.Parse(spec.Metric.Expr); err != nil {
-			return commonerrors.NewBadRequest(fmt.Sprintf("spec.metric.expr does not parse: %v", err))
+		if err := validateExpr("spec.metric.expr", spec.Metric.Expr); err != nil {
+			return err
+		}
+	}
+	if err := validateAlertWorkloads(spec); err != nil {
+		return err
+	}
+	if o := spec.Outcome; o != nil && (o.Window.Duration <= 0 || o.Window.Duration > maxLogRuleWindow) {
+		return commonerrors.NewBadRequest(fmt.Sprintf("spec.outcome.window: %s is not in (0, %s]", o.Window.Duration, maxLogRuleWindow))
+	}
+	for i := range spec.Overrides {
+		if err := v.validateOverride(ctx, spec, i); err != nil {
+			return err
 		}
 	}
 	if spec.Log != nil {
@@ -121,6 +132,71 @@ func (v *AlertRuleValidator) validate(ctx context.Context, spec *v1.AlertRuleSpe
 	}
 	if n := spec.Notification; n != nil {
 		return validateNotification(ctx, v.Client, n.Channels, n.Template)
+	}
+	return nil
+}
+
+// maxLookback is how far back an expression may read: every evaluation reads it all, and one over seven days once took the
+// metrics store down.
+const maxLookback = 24 * time.Hour
+
+// validateExpr checks that an expression parses and does not read too much.
+func validateExpr(field, expr string) error {
+	back, err := promql.Lookback(expr)
+	if err != nil {
+		return commonerrors.NewBadRequest(fmt.Sprintf("%s does not parse: %v", field, err))
+	}
+	if back > maxLookback {
+		return commonerrors.NewBadRequest(fmt.Sprintf("%s: it reads %s back, its ranges, offsets and subqueries together, and may %s", field, back, maxLookback))
+	}
+	return nil
+}
+
+// validateAlertWorkloads checks the types a rule is limited to, which its expression has to have series for.
+func validateAlertWorkloads(spec *v1.AlertRuleSpec) error {
+	if spec.Workloads == nil {
+		return nil
+	}
+	if err := validateWorkloadTypes(spec.Workloads); err != nil {
+		return err
+	}
+	switch spec.Type {
+	case v1.AlertRuleLog:
+		return commonerrors.NewBadRequest("spec.workloads: a log rule cannot be limited to types of workloads")
+	case v1.AlertRuleMetric:
+		if _, found, err := promql.LimitToKinds(spec.Metric.Expr, nil); err != nil || !found {
+			return commonerrors.NewBadRequest("spec.workloads: the expression has no workload_* series, which alone say the type of a workload")
+		}
+	}
+	return nil
+}
+
+// validateOverride checks the i-th override. A cluster is in one of them only, so their order does not matter.
+func (v *AlertRuleValidator) validateOverride(ctx context.Context, spec *v1.AlertRuleSpec, i int) error {
+	o, field := &spec.Overrides[i], fmt.Sprintf("spec.overrides[%d]", i)
+	for j := range i {
+		if err := overridesOverlap(field, j, o.Clusters, spec.Overrides[j].Clusters); err != nil {
+			return err
+		}
+	}
+	switch {
+	case o.For != nil && (spec.Metric == nil || o.For.Duration < 0):
+		return commonerrors.NewBadRequest(field + ".for: only a metric rule has one, and it is not negative")
+	case o.Threshold != nil && spec.Metric != nil:
+		return commonerrors.NewBadRequest(field + ".threshold: a metric rule has its threshold in the expression")
+	}
+	return validateNotification(ctx, v.Client, o.Channels, "")
+}
+
+// overridesOverlap refuses an override for a cluster that the j-th has already.
+func overridesOverlap(field string, j int, clusters, before []string) error {
+	if len(clusters) == 0 && len(before) == 0 {
+		return commonerrors.NewBadRequest(fmt.Sprintf("%s: overrides[%d] is for every cluster already", field, j))
+	}
+	for _, c := range clusters {
+		if slices.Contains(before, c) {
+			return commonerrors.NewBadRequest(fmt.Sprintf("%s.clusters: %s is in overrides[%d] already", field, c, j))
+		}
 	}
 	return nil
 }
@@ -408,7 +484,7 @@ func (v *NotificationChannelValidator) Handle(ctx context.Context, req admission
 		}
 		var refs []string
 		for i := range rules.Items {
-			if n := rules.Items[i].Spec.Notification; n != nil && slices.Contains(n.Channels, req.Name) {
+			if rules.Items[i].SendsTo(req.Name) {
 				refs = append(refs, rules.Items[i].Name)
 			}
 		}
@@ -418,7 +494,7 @@ func (v *NotificationChannelValidator) Handle(ctx context.Context, req admission
 		}
 		var faultRefs []string
 		for i := range faultRules.Items {
-			if faultRuleSendsTo(&faultRules.Items[i], req.Name) {
+			if faultRules.Items[i].SendsTo(req.Name) {
 				faultRefs = append(faultRefs, faultRules.Items[i].Name)
 			}
 		}
@@ -515,14 +591,6 @@ func (v *NotificationTemplateValidator) refuseUsed(ctx context.Context, name str
 		}
 	}
 	return refuseReferenced(v1.NotificationTemplateKind, name, refs)
-}
-
-// faultRuleSendsTo reports whether a rule, or an override of it, names a channel.
-func faultRuleSendsTo(rule *v1.FaultRule, channel string) bool {
-	if n := rule.Spec.Notification; n != nil && slices.Contains(n.Channels, channel) {
-		return true
-	}
-	return slices.ContainsFunc(rule.Spec.Overrides, func(o v1.FaultRuleOverride) bool { return slices.Contains(o.Channels, channel) })
 }
 
 // refuseReferenced refuses to delete kind name while the objects in refs, by kind, refer to it.

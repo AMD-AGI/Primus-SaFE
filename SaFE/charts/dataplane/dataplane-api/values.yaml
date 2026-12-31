@@ -221,9 +221,9 @@ statistics:
 # replica runs it; what they write is the same whichever does it.
 alerts:
   enabled: true
-  # vmalert's notifier, the log rules and the node agents post here. Only the cluster reaches it: no
-  # one is granted its service proxy. Only the agent route takes a credential: any pod that reaches the
-  # port can fire, change or resolve a metric or log alert (not another source's), so limit who
+  # vmalert's notifier, the log rules and the node agents post here, and the job-manager, for the rules that
+  # count how workloads end, through the service proxy. Otherwise only the cluster reaches it. Only the
+  # agent route takes a credential: any pod that reaches the port can fire, change or resolve a metric or log alert (not another source's), so limit who
   # reaches it with networkPolicy where the senders are known. A sender reports a firing alert at least
   # every staleAfter, or it resolves and fires again each cycle: vmalert does at every evaluation; an
   # Alertmanager posting to /api/v1/alerts/webhook needs a repeat_interval below staleAfter.
@@ -231,8 +231,9 @@ alerts:
     name: dataplane-alert-intake
     port: 8082
     # A NetworkPolicy letting only `from` reach the intake port of these pods; their other ports stay
-    # open. Off by default: the node agents post from the host network, which only an ipBlock of the
-    # node addresses matches, so set `from` for the cluster before turning it on.
+    # open. Off by default: the node agents post from the host network, and the job-manager through the
+    # API server, which only an ipBlock of their addresses matches, so set `from` for the cluster before
+    # turning it on.
     networkPolicy:
       enabled: false
       from:
