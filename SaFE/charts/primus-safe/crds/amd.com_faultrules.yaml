@@ -151,6 +151,10 @@ spec:
                       type: string
                     type: array
                     x-kubernetes-list-type: set
+                  defaultChannels:
+                    description: 'DefaultChannels is as in AlertRule: false for a
+                      rule whose faults only the owners are told of.'
+                    type: boolean
                   owners:
                     description: Owners tells the owners of the affected workloads
                       too.

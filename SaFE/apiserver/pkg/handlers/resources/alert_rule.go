@@ -393,8 +393,8 @@ func cvtToAlertRuleItem(rule *v1.AlertRule) view.AlertRuleItem {
 	if s.Notification != nil {
 		notification = s.Notification.DeepCopy()
 	}
-	owners := s.Notification.TellsOwners()
-	notification.Owners = &owners
+	owners, defaults := s.Notification.TellsOwners(), notification.DefaultChannels == nil || *notification.DefaultChannels
+	notification.Owners, notification.DefaultChannels = &owners, &defaults
 	overrides := []view.AlertRuleOverride{}
 	for _, o := range s.Overrides {
 		overrides = append(overrides, view.AlertRuleOverride{Clusters: append([]string{}, o.Clusters...), Disabled: o.Disabled, Severity: o.Severity,

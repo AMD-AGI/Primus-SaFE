@@ -15,6 +15,8 @@ package alerting
 import (
 	"context"
 	"fmt"
+	"maps"
+	"slices"
 	"sync"
 	"time"
 
@@ -397,7 +399,8 @@ func alertLabels(cluster string, alert *v1.Alert) labels.Set {
 }
 
 // inhibited reports whether an alert about a GPU, an RDMA device or a workload is held back from the channels: its node
-// has a critical alert about the node itself, or a critical fault, which they are told of. The owner of a workload is told
+// has a critical alert about the node itself, or a critical fault, which they are told of. So is an alert about the node
+// that is not critical, by a fault. The owner of a workload is told
 // all the same: that the node is broken does not tell the owner that the service is down.
 func (d *Dispatcher) inhibited(ctx context.Context, cluster string, alert *v1.Alert, others amdlisters.AlertNamespaceLister) (bool, error) {
 	if !inhibitable(alert) {
@@ -411,10 +414,11 @@ func (d *Dispatcher) inhibited(ctx context.Context, cluster string, alert *v1.Al
 }
 
 // brokenNodes are the nodes of a cluster whose alerts are held back: names are those on the cluster, of the nodes with a
-// critical alert or a critical fault, and faulty those in SaFE of the nodes with a critical fault.
+// critical alert or a critical fault, and faulty the names on the cluster, by those in SaFE, of the nodes with a critical
+// fault.
 type brokenNodes struct {
 	names  map[string]bool
-	faulty []string
+	faulty map[string]string
 }
 
 // brokenNodes reads the broken nodes of a cluster; a critical alert is missed when the alerts cannot be listed.
@@ -427,9 +431,9 @@ func (d *Dispatcher) brokenNodes(ctx context.Context, cluster string, others amd
 	if err != nil {
 		return nil, err
 	}
-	for admin, name := range faulty {
+	b.faulty = faulty
+	for _, name := range faulty {
 		b.names[name] = true
-		b.faulty = append(b.faulty, admin)
 	}
 	return b, nil
 }
@@ -437,14 +441,18 @@ func (d *Dispatcher) brokenNodes(ctx context.Context, cluster string, others amd
 // heldBackBy reports whether an inhibitable alert is about something on a broken node; a workload's nodes are looked up
 // when its alert names none.
 func (d *Dispatcher) heldBackBy(ctx context.Context, alert *v1.Alert, broken *brokenNodes) (bool, error) {
-	if node := nodeOf(alert); node != "" || len(broken.faulty) == 0 {
+	node := nodeOf(alert)
+	if alert.Status.Labels["entity_scope"] == "node" {
+		return slices.Contains(slices.Collect(maps.Values(broken.faulty)), node), nil
+	}
+	if node != "" || len(broken.faulty) == 0 {
 		return broken.names[node], nil
 	}
 	w := &v1.Workload{}
 	if err := d.client.Get(ctx, client.ObjectKey{Name: alert.Status.Subject.ID}, w); err != nil {
 		return false, client.IgnoreNotFound(err)
 	}
-	for _, admin := range broken.faulty {
+	for admin := range broken.faulty {
 		if commonworkload.RunsOnNode(w, admin) {
 			return true, nil
 		}
@@ -477,11 +485,13 @@ func (d *Dispatcher) faultyNodes(ctx context.Context, cluster string) (map[strin
 }
 
 // inhibitable reports whether an alert is about a GPU, an RDMA device or a workload whose node is known, or can be found
-// from the workload.
+// from the workload, or is about a node and not critical.
 func inhibitable(alert *v1.Alert) bool {
 	switch alert.Status.Labels["entity_scope"] {
 	case "gpu", "rdma", "workload":
 		return nodeOf(alert) != "" || alert.Status.Subject.ID != ""
+	case "node":
+		return nodeOf(alert) != "" && alert.Status.Severity != string(v1.AlertSeverityCritical)
 	}
 	return false
 }

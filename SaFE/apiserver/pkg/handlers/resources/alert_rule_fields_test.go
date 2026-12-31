@@ -28,7 +28,7 @@ import (
 func TestOutcomeAlertRule(t *testing.T) {
 	h, admin, _ := newAlertCenterHandler(t, nil)
 	body := `{"name": "ci-runner-start-failures", "type": "outcome", "description": "runners do not start", "severity": "critical",
-		"clusters": {"selector": {}}, "workloads": {"scopes": ["CICD"]}, "notification": {"owners": false},
+		"clusters": {"selector": {}}, "workloads": {"scopes": ["CICD"]}, "notification": {"owners": false, "defaultChannels": false},
 		"outcome": {"causes": ["start_failed"], "window": "10m", "threshold": 10, "ratio": 0.5}}`
 	rsp := call(t, h.CreateAlertRule, admin, http.MethodPost, "", "", nil, json.RawMessage(body))
 	require.Equal(t, http.StatusOK, rsp.Code, rsp.Body.String())

@@ -27,3 +27,15 @@ fault_rules:
     selector:
       matchLabels:
         primus-safe.dataplane: "true"
+
+# The built-in AlertRules (files/alert-rules.yaml).
+alert_rules:
+  enabled: true
+  # false only records the alerts, and tells neither the default channels nor the owners. The owners also need
+  # notification.alert_workload_recipients of the primus-safe chart.
+  notify: false
+  # The clusters they watch: those with the data plane, which has the metrics and the logs and records the alerts.
+  clusters:
+    selector:
+      matchLabels:
+        primus-safe.dataplane: "true"

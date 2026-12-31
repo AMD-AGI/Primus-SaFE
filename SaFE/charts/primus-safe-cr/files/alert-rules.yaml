@@ -1,0 +1,351 @@
+#
+# Copyright (C) 2025-2026, Advanced Micro Devices, Inc. All rights reserved.
+# See LICENSE for license information.
+#
+
+# The built-in AlertRules, installed by templates/alert_rule/alert_rule.yaml on the clusters .Values.alert_rules.clusters
+# selects. Each has the name and the spec of a rule, without its clusters. Change them on a cluster with overrides, which
+# an upgrade keeps, not here. What breaks, or what the platform acts on, is a FaultRule instead (files/fault-rules.yaml).
+#
+# An expression has to hold for as long as the problem lasts: one that returns nothing ends the alert. Counters are read
+# with increase_prometheus, since increase counts a restart of the exporter as errors. The types of workloads are added to
+# the workload_* series by the platform. A rule with defaultChannels false is for the owners only, one with owners false for
+# the administrators only.
+
+# Nodes.
+- name: node-disk-pressure-recurring
+  spec:
+    type: metric
+    description: A node was short of disk space three times or more within a day
+    severity: warning
+    subject: {key: node, title: Node}
+    metric:
+      # Two changes, on and off, for each time.
+      expr: max by (node) (changes(kube_node_status_condition{condition="DiskPressure",status="true"}[24h])) >= 6
+    annotations:
+      summary: Node {{ $labels.node }} was short of disk space three times or more within a day. Something keeps filling its disk.
+    notification: {owners: false}
+
+- name: node-memory-high
+  spec:
+    type: metric
+    description: The memory of a node is almost used up
+    severity: warning
+    subject: {key: node, title: Node}
+    metric:
+      expr: >-
+        max by (node) (node_memory_working_set_bytes)
+        / on (node) max by (node) (kube_node_status_capacity{resource="memory"}) > 0.85
+      for: 10m
+    annotations:
+      summary: Node {{ $labels.node }} uses {{ $value | humanizePercentage }} of its memory.
+    notification: {owners: false}
+
+- name: node-memory-corrected-errors
+  spec:
+    type: log
+    description: A memory module has frequent corrected errors
+    severity: warning
+    subject: {key: node, title: Node}
+    log:
+      source: kernel
+      pattern: 'EDAC MC\d+: \d+ CE '
+      patternType: regex
+      targetField: message
+      threshold: 20
+      window: 24h
+    annotations:
+      summary: Node {{ $labels.node }} had 20 or more corrected memory errors within a day. A memory module is probably wearing out.
+    notification: {owners: false}
+
+# A program can hang a GPU too, so this does not isolate the node.
+- name: gpu-reset
+  spec:
+    type: log
+    description: A GPU was reset or hung
+    severity: warning
+    subject: {key: node, title: Node}
+    log:
+      source: kernel
+      # The start of a reset, not its end, which every GPU of the node reports.
+      pattern: '(?i)amdgpu.*(GPU reset begin|GPU hang|ring \S+ timeout)'
+      patternType: regex
+      targetField: message
+      threshold: 1
+      window: 24h
+    annotations:
+      summary: A GPU of node {{ $labels.node }} was reset or hung within the last day. What ran on it was interrupted.
+    notification: {owners: false}
+
+# Pods of no workload. They restart by themselves, so the alert stays for a day after the last time.
+- name: platform-pod-crashloop
+  spec:
+    type: metric
+    description: A pod of the platform restarts again and again
+    severity: warning
+    subject: {key: pod, title: Pod}
+    metric:
+      expr: >-
+        max by (namespace, pod) (increase_prometheus(kube_pod_container_status_restarts_total[1h])) >= 3
+        unless on (namespace, pod) max by (namespace, pod) (workload_kube_pod_info)
+      keepFiringFor: 24h
+    annotations:
+      summary: Pod {{ $labels.namespace }}/{{ $labels.pod }} restarted three times or more within an hour.
+    notification: {owners: false}
+
+- name: platform-pod-oom
+  spec:
+    type: metric
+    description: A pod of the platform ran out of memory
+    severity: warning
+    subject: {key: pod, title: Pod}
+    metric:
+      expr: >-
+        max by (namespace, pod, container) (kube_pod_container_status_last_terminated_reason{reason="OOMKilled"}) == 1
+        and on (namespace, pod, container)
+        (time() - max by (namespace, pod, container) (kube_pod_container_status_last_terminated_timestamp) < 1800)
+        unless on (namespace, pod) max by (namespace, pod) (workload_kube_pod_info)
+      keepFiringFor: 24h
+    annotations:
+      summary: Container {{ $labels.container }} of pod {{ $labels.namespace }}/{{ $labels.pod }} was killed for using more memory than its limit.
+    notification: {owners: false}
+
+# Every workload but the sandboxes and the ephemeral runners, which are too many to look at one by one.
+- name: workload-image-pull-failed
+  spec:
+    type: metric
+    description: An image of a workload cannot be pulled
+    severity: warning
+    subject: {key: workload_id, title: Workload}
+    workloads: {scopes: [Train, Infer, Ray, Authoring], kinds: [AutoscalingRunnerSet, GithubRunner]}
+    metric:
+      expr: >-
+        max by (workload_id, workspace)
+        (workload_kube_pod_container_status_waiting_reason{reason=~"ImagePullBackOff|ErrImagePull|InvalidImageName"}) > 0
+      for: 10m
+    annotations:
+      summary: An image of workload {{ $labels.workload_id }} cannot be pulled. Check its name and the access to its registry.
+    notification: {defaultChannels: false}
+
+- name: workload-memory-near-limit
+  spec:
+    type: metric
+    description: A container of a workload is about to exceed its memory limit
+    severity: warning
+    subject: {key: workload_id, title: Workload}
+    workloads: {scopes: [Train, Infer, Ray, Authoring], kinds: [AutoscalingRunnerSet, GithubRunner]}
+    metric:
+      expr: >-
+        max by (workload_id, workspace) (
+        max by (workload_id, workspace, namespace, pod, container) (workload_container_memory_rss{container!=""})
+        / max by (workload_id, workspace, namespace, pod, container) (workload_container_spec_memory_limit_bytes{container!=""} > 0)) > 0.95
+      for: 10m
+    annotations:
+      summary: A container of workload {{ $labels.workload_id }} uses {{ $value | humanizePercentage }} of its memory limit. It is killed when it exceeds it.
+    notification: {defaultChannels: false}
+
+# Training, batch and Ray jobs.
+
+# ALERTS keeps the alert while the GPUs stay idle, when the time they were busy is out of the range.
+- name: train-gpu-stalled
+  spec:
+    type: metric
+    description: A job that used its GPUs stopped using them
+    severity: warning
+    subject: {key: workload_id, title: Workload}
+    workloads: {scopes: [Train, Ray]}
+    metric:
+      expr: >-
+        max by (workload_id, workspace) (max_over_time(workload_gpu_utilization[30m])) < 1
+        and on (workload_id, workspace) max by (workload_id, workspace) (last_over_time(workload_gpu_utilization[2m])) >= 0
+        and on (workload_id, workspace) (
+        max by (workload_id, workspace) (max_over_time(workload_gpu_utilization[1h] offset 30m)) > 20
+        or max by (workload_id, workspace) (ALERTS{alertname="train-gpu-stalled", alertstate="firing"}))
+    annotations:
+      summary: Workload {{ $labels.workload_id }} used its GPUs before and has not for 30 minutes. It may hang, and keeps the GPUs.
+    notification: {defaultChannels: false}
+
+- name: train-one-gpu-idle
+  spec:
+    type: metric
+    description: A GPU of a job is idle while the others are busy
+    severity: info
+    subject: {key: workload_id, title: Workload}
+    workloads: {scopes: [Train, Ray]}
+    metric:
+      expr: >-
+        min by (workload_id, workspace, node) (max_over_time(workload_gpu_utilization[20m])) < 1
+        and on (workload_id) max by (workload_id) (avg_over_time(workload_gpu_utilization[20m])) > 60
+    annotations:
+      summary: A GPU of workload {{ $labels.workload_id }} on node {{ $labels.node }} has been idle for 20 minutes while others of the workload are busy.
+    notification: {owners: false}
+
+# The time in the queue does not count: there are no pods yet.
+- name: train-not-started
+  spec:
+    type: metric
+    description: A job was dispatched and does not start
+    severity: warning
+    subject: {key: workload_id, title: Workload}
+    workloads: {scopes: [Train, Ray]}
+    metric:
+      expr: max by (workload_id, workspace) (workload_kube_pod_status_phase{phase="Pending"}) > 0
+      for: 30m
+    annotations:
+      summary: Workload {{ $labels.workload_id }} was dispatched and a pod of it still does not run. It no longer waits in the queue.
+    notification: {defaultChannels: false}
+
+# Inference services.
+- name: infer-unavailable
+  spec:
+    type: metric
+    description: No replica of an inference service is ready
+    severity: critical
+    subject: {key: workload_id, title: Workload}
+    workloads: {scopes: [Infer]}
+    metric:
+      expr: >-
+        sum by (workload_id, workspace) (workload_kube_pod_status_ready{condition="true"}) == 0
+        and on (workload_id, workspace) (
+        max_over_time(sum by (workload_id, workspace) (workload_kube_pod_status_ready{condition="true"})[1h:1m]) > 0
+        or max by (workload_id, workspace) (ALERTS{alertname="infer-unavailable", alertstate="firing"}))
+      for: 5m
+    annotations:
+      summary: No replica of inference service {{ $labels.workload_id }} is ready. It was ready before; its requests fail now.
+
+- name: infer-degraded
+  spec:
+    type: metric
+    description: Fewer than half of the replicas of an inference service are ready
+    severity: warning
+    subject: {key: workload_id, title: Workload}
+    workloads: {scopes: [Infer]}
+    metric:
+      expr: >-
+        sum by (workload_id, workspace) (workload_kube_pod_status_ready{condition="true"})
+        / count by (workload_id, workspace) (workload_kube_pod_status_ready{condition="true"}) > 0 < 0.5
+      for: 15m
+    annotations:
+      summary: Only {{ $value | humanizePercentage }} of the replicas of inference service {{ $labels.workload_id }} are ready.
+    notification: {defaultChannels: false}
+
+- name: infer-crashloop
+  spec:
+    type: metric
+    description: A container of an inference service restarts again and again
+    severity: warning
+    subject: {key: workload_id, title: Workload}
+    workloads: {scopes: [Infer]}
+    metric:
+      expr: max by (workload_id, workspace) (increase_prometheus(workload_kube_pod_container_status_restarts_total[1h])) >= 3
+    annotations:
+      summary: A container of inference service {{ $labels.workload_id }} restarted three times or more within an hour.
+    notification: {defaultChannels: false}
+
+# What the inference engines report, which dataplane-collector reads. Off until it is installed; the latency that is normal
+# depends on the model.
+- name: infer-queue-long
+  spec:
+    type: metric
+    disabled: true
+    description: Too many requests wait in an inference service
+    severity: warning
+    subject: {key: workload_name, title: Workload}
+    metric:
+      expr: max by (workload_uid, workload_name) (inference_queue_depth) > 10
+      for: 5m
+    annotations:
+      summary: '{{ $value }} requests wait in inference service {{ $labels.workload_name }}.'
+    notification: {defaultChannels: false}
+
+- name: infer-kv-cache-high
+  spec:
+    type: metric
+    disabled: true
+    description: The KV cache of an inference service is almost full
+    severity: warning
+    subject: {key: workload_name, title: Workload}
+    metric:
+      expr: max by (workload_uid, workload_name) (inference_kv_cache_utilization) > 0.9
+      for: 5m
+    annotations:
+      summary: The KV cache of inference service {{ $labels.workload_name }} is {{ $value | humanizePercentage }} full.
+    notification: {defaultChannels: false}
+
+- name: infer-request-failures
+  spec:
+    type: metric
+    disabled: true
+    description: Too many requests to an inference service fail
+    severity: warning
+    subject: {key: workload_name, title: Workload}
+    metric:
+      expr: sum by (workload_uid, workload_name) (rate(inference_requests_failure_total[5m])) > 0.1
+      for: 3m
+    annotations:
+      summary: '{{ $value | humanize }} requests per second to inference service {{ $labels.workload_name }} fail.'
+    notification: {defaultChannels: false}
+
+- name: infer-latency-high
+  spec:
+    type: metric
+    disabled: true
+    description: The requests to an inference service take too long
+    severity: warning
+    subject: {key: workload_name, title: Workload}
+    metric:
+      expr: max by (workload_uid, workload_name) (inference_request_latency_seconds) > 10
+      for: 5m
+    annotations:
+      summary: The requests to inference service {{ $labels.workload_name }} take {{ $value | humanizeDuration }}.
+    notification: {defaultChannels: false}
+
+# CI runners.
+- name: ci-runner-start-failures
+  spec:
+    type: outcome
+    description: Many CI runners of a workspace do not start
+    severity: critical
+    workloads: {scopes: [CICD]}
+    outcome: {causes: [start_failed], window: 10m, threshold: 10, ratio: "0.5"}
+
+# The runners that stay, and the listener that starts the ephemeral ones.
+- name: ci-runner-offline
+  spec:
+    type: metric
+    description: A CI runner is offline
+    severity: warning
+    subject: {key: workload_id, title: Workload}
+    workloads: {kinds: [AutoscalingRunnerSet, GithubRunner]}
+    metric:
+      expr: sum by (workload_id, workspace) (workload_kube_pod_status_ready{condition="true"}) == 0
+      for: 10m
+    annotations:
+      summary: CI runner {{ $labels.workload_id }} is offline. The jobs that ask for it wait.
+    notification: {defaultChannels: false}
+
+# Sandboxes, counted by workspace.
+- name: sandbox-start-slow
+  spec:
+    type: metric
+    description: Many sandboxes of a workspace do not start
+    severity: critical
+    subject: {key: workspace, title: Workspace}
+    workloads: {scopes: [Sandbox]}
+    metric:
+      expr: >-
+        count by (workspace) (count by (workspace, workload_id) (
+        (time() - workload_kube_pod_created > 120)
+        and on (workload_id, pod) (workload_kube_pod_status_phase{phase="Pending"} == 1))) > 5
+    annotations:
+      summary: '{{ $value }} sandboxes of workspace {{ $labels.workspace }} have not started 2 minutes after they were created.'
+    notification: {owners: false}
+
+- name: sandbox-killed-by-platform
+  spec:
+    type: outcome
+    description: The platform ended many sandboxes of a workspace
+    severity: warning
+    workloads: {scopes: [Sandbox]}
+    outcome: {causes: [node_lost, node_shutdown, evicted], window: 10m, threshold: 6}
+    notification: {owners: false}

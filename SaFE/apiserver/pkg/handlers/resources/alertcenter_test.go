@@ -138,7 +138,8 @@ func TestAlertRuleCRUD(t *testing.T) {
 	got := decodeAs[view.AlertRuleItem](t, rsp.Body.Bytes())
 	want := metricRuleRequest("gpu-hang")
 	// Who is told, and the overrides, are always shown.
-	want.Generation, want.Notification.Owners, want.Overrides = rule.Generation, ptr.To(true), &[]view.AlertRuleOverride{}
+	want.Generation, want.Overrides = rule.Generation, &[]view.AlertRuleOverride{}
+	want.Notification.Owners, want.Notification.DefaultChannels = ptr.To(true), ptr.To(true)
 	assert.Equal(t, want, got.AlertRuleSpec)
 	assert.Equal(t, []int{2, 1}, []int{got.ClusterCount, got.SyncedCount})
 

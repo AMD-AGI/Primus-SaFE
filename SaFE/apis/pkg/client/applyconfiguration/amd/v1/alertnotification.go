@@ -14,8 +14,11 @@ package v1
 // channel or template as a condition of the rule, not as an error of the whole controller.
 type AlertNotificationApplyConfiguration struct {
 	// Channels are the NotificationChannels the rule's alerts are sent to, besides the workload's owner and the
-	// workspace managers for an alert about a workload.
+	// workspace managers for an alert about a workload; the default channels when left out.
 	Channels []string `json:"channels,omitempty"`
+	// DefaultChannels is whether the default channels are told when Channels names none: true when left out. A rule for
+	// the owners only says false.
+	DefaultChannels *bool `json:"defaultChannels,omitempty"`
 	// Template is the NotificationTemplate used instead of each channel's own. Every channel of the rule must be of
 	// the template's channel type.
 	Template *string `json:"template,omitempty"`
@@ -37,6 +40,14 @@ func (b *AlertNotificationApplyConfiguration) WithChannels(values ...string) *Al
 	for i := range values {
 		b.Channels = append(b.Channels, values[i])
 	}
+	return b
+}
+
+// WithDefaultChannels sets the DefaultChannels field in the declarative configuration to the given value
+// and returns the receiver, so that objects can be built by chaining "With" function invocations.
+// If called multiple times, the DefaultChannels field is set to the value of the last call.
+func (b *AlertNotificationApplyConfiguration) WithDefaultChannels(value bool) *AlertNotificationApplyConfiguration {
+	b.DefaultChannels = &value
 	return b
 }
 

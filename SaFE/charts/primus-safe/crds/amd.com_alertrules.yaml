@@ -222,11 +222,16 @@ spec:
                   channels:
                     description: |-
                       Channels are the NotificationChannels the rule's alerts are sent to, besides the workload's owner and the
-                      workspace managers for an alert about a workload.
+                      workspace managers for an alert about a workload; the default channels when left out.
                     items:
                       type: string
                     type: array
                     x-kubernetes-list-type: set
+                  defaultChannels:
+                    description: |-
+                      DefaultChannels is whether the default channels are told when Channels names none: true when left out. A rule for
+                      the owners only says false.
+                    type: boolean
                   owners:
                     description: |-
                       Owners is whether the owner of the workload an alert is about, or the managers of its workspace, are told besides

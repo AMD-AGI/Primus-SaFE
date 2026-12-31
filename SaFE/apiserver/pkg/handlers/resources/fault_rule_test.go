@@ -47,7 +47,7 @@ func TestFaultRuleCRUD(t *testing.T) {
 	require.Equal(t, http.StatusOK, rsp.Code, rsp.Body.String())
 	got := decodeAs[view.FaultRuleItem](t, call(t, h.GetFaultRule, admin, http.MethodGet, "mem", "", nil, nil).Body.Bytes())
 	want := faultRuleRequest("mem")
-	want.Generation = got.Generation
+	want.Generation, want.Notification.DefaultChannels = got.Generation, ptr.To(true)
 	assert.Equal(t, want, got.FaultRuleSpec)
 	assert.Equal(t, []int{2, 1}, []int{got.OpenFaults, got.IsolatedNodes})
 	assert.NotNil(t, got.ClusterStatus)
