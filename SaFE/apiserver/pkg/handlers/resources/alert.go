@@ -820,5 +820,11 @@ func (h *Handler) getAlert(c *gin.Context) (interface{}, error) {
 			detail.Deliveries = append(detail.Deliveries, cvtToDeliveryItem(n))
 		}
 	}
+	// Members cannot see faults.
+	if v.admin && h.dbClient != nil && newest.NodeName != "" && newest.Labels["rule"] == newest.AlertName {
+		if detail.Fault, err = h.faultOfAlert(ctx, id, cluster, newest.AlertName); err != nil {
+			klog.ErrorS(err, "failed to find the fault of an alert", "alert", id)
+		}
+	}
 	return detail, nil
 }

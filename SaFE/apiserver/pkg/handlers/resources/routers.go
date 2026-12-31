@@ -64,6 +64,7 @@ func InitCustomRouters(e *gin.Engine, h *Handler) {
 			faults.POST(fmt.Sprintf("/:%s/stop", common.Name), middleware.Audit("fault", "stop"), h.StopFault)
 			faults.DELETE(fmt.Sprintf("/:%s", common.Name), middleware.Audit("fault"), h.DeleteFault)
 			faults.GET("", h.ListFault)
+			faults.GET(fmt.Sprintf("/:%s", common.Name), h.GetFault)
 		}
 
 		// ==================== Node Templates ====================
