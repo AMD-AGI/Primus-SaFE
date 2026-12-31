@@ -23,6 +23,7 @@ rules:
   - alertrules
   - alertsilences
   - clusters
+  - faultrules
   - faults
   - models
   - nodeflavors
@@ -55,6 +56,7 @@ rules:
   - addontemplates/status
   - alertrules/status
   - clusters/status
+  - faultrules/status
   - faults/status
   - models/status
   - nodeflavors/status

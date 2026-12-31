@@ -58,6 +58,10 @@ type FaultListerExpansion interface{}
 // FaultNamespaceLister.
 type FaultNamespaceListerExpansion interface{}
 
+// FaultRuleListerExpansion allows custom methods to be added to
+// FaultRuleLister.
+type FaultRuleListerExpansion interface{}
+
 // GPUUtilizationListerExpansion allows custom methods to be added to
 // GPUUtilizationLister.
 type GPUUtilizationListerExpansion interface{}

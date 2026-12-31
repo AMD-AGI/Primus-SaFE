@@ -1,0 +1,483 @@
+#
+# Copyright (C) 2025-2025, Advanced Micro Devices, Inc. All rights reserved.
+# See LICENSE for license information.
+#
+
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.17.2
+  name: faultrules.amd.com
+spec:
+  group: amd.com
+  names:
+    kind: FaultRule
+    listKind: FaultRuleList
+    plural: faultrules
+    singular: faultrule
+  scope: Cluster
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .spec.subject.kind
+      name: Subject
+      type: string
+    - jsonPath: .spec.severity
+      name: Severity
+      type: string
+    - jsonPath: .spec.disabled
+      name: Disabled
+      type: boolean
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    name: v1
+    schema:
+      openAPIV3Schema:
+        description: |-
+          FaultRule says when something is broken, and what the platform does about it: its signals make one Fault per object,
+          which is recorded, notified and, for a signal that asks for it, isolates the node. A rule that only asks a person to
+          look is an AlertRule. Metric and log signals are judged on the data planes the selector picks, node conditions by the
+          resource-manager and failure causes by the job-manager.
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            properties:
+              clusters:
+                description: 'Clusters are the clusters the rule applies to: a list
+                  of names, or a label selector, as in AlertRule.'
+                properties:
+                  names:
+                    items:
+                      maxLength: 63
+                      type: string
+                    maxItems: 200
+                    type: array
+                    x-kubernetes-list-type: set
+                  selector:
+                    description: |-
+                      A label selector is a label query over a set of resources. The result of matchLabels and
+                      matchExpressions are ANDed. An empty label selector matches all objects. A null
+                      label selector matches no objects.
+                    properties:
+                      matchExpressions:
+                        description: matchExpressions is a list of label selector
+                          requirements. The requirements are ANDed.
+                        items:
+                          description: |-
+                            A label selector requirement is a selector that contains values, a key, and an operator that
+                            relates the key and values.
+                          properties:
+                            key:
+                              description: key is the label key that the selector
+                                applies to.
+                              type: string
+                            operator:
+                              description: |-
+                                operator represents a key's relationship to a set of values.
+                                Valid operators are In, NotIn, Exists and DoesNotExist.
+                              type: string
+                            values:
+                              description: |-
+                                values is an array of string values. If the operator is In or NotIn,
+                                the values array must be non-empty. If the operator is Exists or DoesNotExist,
+                                the values array must be empty. This array is replaced during a strategic
+                                merge patch.
+                              items:
+                                type: string
+                              type: array
+                              x-kubernetes-list-type: atomic
+                          required:
+                          - key
+                          - operator
+                          type: object
+                        type: array
+                        x-kubernetes-list-type: atomic
+                      matchLabels:
+                        additionalProperties:
+                          type: string
+                        description: |-
+                          matchLabels is a map of {key,value} pairs. A single {key,value} in the matchLabels
+                          map is equivalent to an element of matchExpressions, whose key field is "key", the
+                          operator is "In", and the values array contains only "value". The requirements are ANDed.
+                        type: object
+                    type: object
+                    x-kubernetes-map-type: atomic
+                type: object
+                x-kubernetes-validations:
+                - message: set exactly one of names and selector
+                  rule: has(self.names) != has(self.selector)
+              description:
+                maxLength: 512
+                type: string
+              disabled:
+                description: Disabled rules judge nothing; their open faults end.
+                type: boolean
+              id:
+                description: |-
+                  ID names the node's taint, the rule's name when left out. The rules for Kubernetes' node conditions keep the IDs
+                  from before there were rules, so the taints keep their names. No two rules share one.
+                maxLength: 45
+                pattern: ^[A-Za-z0-9]([-A-Za-z0-9]*[A-Za-z0-9])?$
+                type: string
+              notification:
+                description: FaultNotification says who is told of a rule's faults.
+                properties:
+                  after:
+                    description: After is how long a fault must last before anyone
+                      is told.
+                    type: string
+                  channels:
+                    description: Channels are the NotificationChannels; the default
+                      channels when left out.
+                    items:
+                      type: string
+                    type: array
+                    x-kubernetes-list-type: set
+                  owners:
+                    description: Owners tells the owners of the affected workloads
+                      too.
+                    type: boolean
+                  silent:
+                    description: Silent tells nobody, for a fault that is only recorded
+                      and handled.
+                    type: boolean
+                  template:
+                    description: Template is the NotificationTemplate used instead
+                      of each channel's own, as in AlertRule.
+                    type: string
+                type: object
+              overrides:
+                description: Overrides are local changes for some clusters. An upgrade
+                  of the chart does not touch them.
+                items:
+                  description: FaultRuleOverride changes a rule on some clusters.
+                    What it leaves out stays as the rule has it.
+                  properties:
+                    channels:
+                      items:
+                        type: string
+                      type: array
+                      x-kubernetes-list-type: set
+                    clusters:
+                      description: Clusters are the clusters it applies to, every
+                        selected one when empty.
+                      items:
+                        type: string
+                      type: array
+                      x-kubernetes-list-type: set
+                    disabled:
+                      type: boolean
+                    recoverAfter:
+                      type: string
+                    severity:
+                      description: AlertSeverity is how severe an alert is.
+                      enum:
+                      - info
+                      - warning
+                      - critical
+                      type: string
+                    sources:
+                      items:
+                        description: FaultSourceOverride changes the signal of its
+                          name.
+                        properties:
+                          for:
+                            description: For is that of a metric or of a node condition.
+                            type: string
+                          name:
+                            type: string
+                          observe:
+                            type: boolean
+                          threshold:
+                            description: Threshold is that of a log signal.
+                            format: int32
+                            minimum: 1
+                            type: integer
+                        required:
+                        - name
+                        type: object
+                      type: array
+                      x-kubernetes-list-map-keys:
+                      - name
+                      x-kubernetes-list-type: map
+                  type: object
+                maxItems: 32
+                type: array
+              recoverAfter:
+                description: |-
+                  RecoverAfter is how long every signal must be gone before the fault ends, 5m when left out; never keeps it open
+                  until a person stops it.
+                type: string
+              severity:
+                description: AlertSeverity is how severe an alert is.
+                enum:
+                - info
+                - warning
+                - critical
+                type: string
+              sources:
+                description: Sources are the signals. Any one that holds makes the
+                  fault, and each says for itself whether to isolate.
+                items:
+                  description: 'FaultSource is a signal of a rule: one of metric,
+                    log, nodeCondition and failureCause.'
+                  properties:
+                    action:
+                      description: Action is what the platform does while the signal
+                        holds; without one the fault is only recorded and notified.
+                      enum:
+                      - isolate
+                      type: string
+                    failureCause:
+                      description: FailureCauseSource holds for a workload the platform
+                        ended for one of the causes.
+                      properties:
+                        causes:
+                          items:
+                            description: FailureCause is why the platform ended a
+                              workload.
+                            enum:
+                            - node_lost
+                            - node_shutdown
+                            - evicted
+                            - preempted
+                            type: string
+                          minItems: 1
+                          type: array
+                          x-kubernetes-list-type: set
+                      required:
+                      - causes
+                      type: object
+                    log:
+                      properties:
+                        pattern:
+                          description: Pattern is matched against TargetField of each
+                            event or log line.
+                          maxLength: 1024
+                          minLength: 1
+                          type: string
+                        patternType:
+                          default: contains
+                          description: |-
+                            LogPatternType is how a log rule's pattern matches: contains, a substring; regex, a Go regular expression (RE2
+                            syntax, unanchored). dataplane-api's log rule module applies it to the field itself, in Go, so the webhook and the
+                            data plane read it with the same engine; it is never handed to OpenSearch as a Lucene regexp.
+                          enum:
+                          - contains
+                          - regex
+                          type: string
+                        source:
+                          description: LogRuleSource is what a log rule counts.
+                          enum:
+                          - event
+                          - container
+                          type: string
+                        targetField:
+                          description: TargetField is one of LogRuleFields for the
+                            source; message when left out.
+                          type: string
+                        threshold:
+                          default: 1
+                          description: Threshold is how many matches within Window
+                            raise the alert.
+                          format: int32
+                          minimum: 1
+                          type: integer
+                        window:
+                          description: |-
+                            Window is the period the matches are counted over, at most 24 hours, and at least the data plane's
+                            evaluation interval and flush interval together (70s by default): a data plane leaves out a rule with
+                            a shorter one, which would not count the matches between two evaluations.
+                          type: string
+                      required:
+                      - pattern
+                      - source
+                      - window
+                      type: object
+                    metric:
+                      properties:
+                        expr:
+                          description: Expr is a MetricsQL expression, which vmalert
+                            evaluates; every series it returns is an alert.
+                          maxLength: 4096
+                          minLength: 1
+                          type: string
+                        for:
+                          description: For is how long the expression must hold before
+                            the alert fires.
+                          type: string
+                        keepFiringFor:
+                          description: KeepFiringFor keeps the alert firing for this
+                            long after the expression stops holding.
+                          type: string
+                      required:
+                      - expr
+                      type: object
+                    name:
+                      maxLength: 32
+                      pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
+                      type: string
+                    nodeCondition:
+                      description: |-
+                        NodeConditionSource holds while a node has a condition: one of Kubernetes' by type and status, a check of the
+                        node-agent by its ID, or GPUMissing.
+                      properties:
+                        check:
+                          description: Check is the ID of a check of the node-agent,
+                            for example 009.
+                          pattern: ^[0-9]{3}$
+                          type: string
+                        for:
+                          description: For is how long the condition must hold.
+                          type: string
+                        status:
+                          description: Status are the statuses of the condition that
+                            count. GPUMissing has none.
+                          items:
+                            enum:
+                            - "True"
+                            - "False"
+                            - Unknown
+                            type: string
+                          type: array
+                          x-kubernetes-list-type: set
+                        type:
+                          enum:
+                          - Ready
+                          - DiskPressure
+                          - MemoryPressure
+                          - PIDPressure
+                          - NetworkUnavailable
+                          - GPUMissing
+                          type: string
+                      type: object
+                      x-kubernetes-validations:
+                      - message: a nodeCondition has either type or check
+                        rule: has(self.type) != has(self.check)
+                    observe:
+                      description: Observe records what the action would have done
+                        and does not do it.
+                      type: boolean
+                  required:
+                  - name
+                  type: object
+                  x-kubernetes-validations:
+                  - message: a source has exactly one of metric, log, nodeCondition
+                      and failureCause
+                    rule: '[has(self.metric), has(self.log), has(self.nodeCondition),
+                      has(self.failureCause)].filter(x, x).size() == 1'
+                maxItems: 5
+                minItems: 1
+                type: array
+                x-kubernetes-list-map-keys:
+                - name
+                x-kubernetes-list-type: map
+              subject:
+                properties:
+                  kind:
+                    description: FaultSubjectKind is the kind of object a rule's faults
+                      are about.
+                    enum:
+                    - Node
+                    - Workload
+                    type: string
+                required:
+                - kind
+                type: object
+              workloads:
+                description: Workloads limits a rule about workloads to some types
+                  of them.
+                properties:
+                  kinds:
+                    items:
+                      type: string
+                    type: array
+                    x-kubernetes-list-type: set
+                  scopes:
+                    items:
+                      enum:
+                      - Train
+                      - Infer
+                      - Authoring
+                      - CICD
+                      - Ray
+                      - Sandbox
+                      type: string
+                    type: array
+                    x-kubernetes-list-type: set
+                type: object
+            required:
+            - clusters
+            - severity
+            - sources
+            - subject
+            type: object
+          status:
+            properties:
+              clusters:
+                description: |-
+                  Clusters is the result of rendering the metric and log signals into each selected cluster; empty for a rule
+                  without any.
+                items:
+                  properties:
+                    message:
+                      description: Message says why the rule is not synced.
+                      type: string
+                    name:
+                      type: string
+                    synced:
+                      description: |-
+                        Synced is true once the cluster accepted the rule as it is now: its VMRule or its key of the log rules
+                        ConfigMap is written. It does not say that vmalert or dataplane-api loaded it.
+                      type: boolean
+                    written:
+                      description: |-
+                        Written is recorded before the rule is first written to the cluster, so the rule may be there until it is
+                        removed; a cluster the rule was never written to holds nothing to remove.
+                      type: boolean
+                  required:
+                  - name
+                  - synced
+                  type: object
+                type: array
+                x-kubernetes-list-map-keys:
+                - name
+                x-kubernetes-list-type: map
+              observedGeneration:
+                description: ObservedGeneration is the generation the status was written
+                  for.
+                format: int64
+                type: integer
+              signalsWithoutSubject:
+                description: SignalsWithoutSubject is how many signals make no Fault,
+                  because they name no node or workload SaFE knows.
+                format: int32
+                type: integer
+            type: object
+        type: object
+        x-kubernetes-validations:
+        - message: the rule name must be a DNS label of at most 45 characters, since
+            the node's taint and the rules on the data plane are named after it
+          rule: self.metadata.name.size() <= 45 && self.metadata.name.matches('^[a-z0-9]([-a-z0-9]*[a-z0-9])?$')
+    served: true
+    storage: true
+    subresources:
+      status: {}

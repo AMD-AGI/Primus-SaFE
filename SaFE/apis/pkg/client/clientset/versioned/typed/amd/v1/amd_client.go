@@ -24,6 +24,7 @@ type AmdV1Interface interface {
 	AlertSilencesGetter
 	ClustersGetter
 	FaultsGetter
+	FaultRulesGetter
 	GPUUtilizationsGetter
 	ModelsGetter
 	NodesGetter
@@ -77,6 +78,10 @@ func (c *AmdV1Client) Clusters(namespace string) ClusterInterface {
 
 func (c *AmdV1Client) Faults(namespace string) FaultInterface {
 	return newFaults(c, namespace)
+}
+
+func (c *AmdV1Client) FaultRules() FaultRuleInterface {
+	return newFaultRules(c)
 }
 
 func (c *AmdV1Client) GPUUtilizations(namespace string) GPUUtilizationInterface {

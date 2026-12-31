@@ -48,6 +48,10 @@ func (c *FakeAmdV1) Faults(namespace string) v1.FaultInterface {
 	return newFakeFaults(c, namespace)
 }
 
+func (c *FakeAmdV1) FaultRules() v1.FaultRuleInterface {
+	return newFakeFaultRules(c)
+}
+
 func (c *FakeAmdV1) GPUUtilizations(namespace string) v1.GPUUtilizationInterface {
 	return newFakeGPUUtilizations(c, namespace)
 }
