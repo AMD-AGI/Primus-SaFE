@@ -6,6 +6,8 @@
 package v1
 
 import (
+	"slices"
+
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
@@ -24,25 +26,44 @@ type FaultNode struct {
 	AdminName string `json:"adminName"`
 }
 
-// FaultSourceAlert is the Source of a Fault the firing alerts of an AlertRule make.
-const FaultSourceAlert = "alert"
+// FaultSourceRule is the Source of a Fault the signals of a FaultRule make.
+const FaultSourceRule = "rule"
 
-// Why a Fault from alerts does not isolate its node.
+// Why a Fault of a FaultRule does not isolate its node.
 const (
-	// FaultNoAction: the rule asks to record the Fault only.
-	FaultNoAction = "NoAction"
-	// FaultHourlyLimit: as many nodes of the cluster were isolated within an hour as may be.
-	FaultHourlyLimit = "HourlyLimit"
-	// FaultClusterLimit: as many nodes of the cluster are isolated as may be.
+	// FaultNotRequested: no signal of the rule asks for it.
+	FaultNotRequested = "NotRequested"
+	// FaultLightSignal: the rule has a signal that asks for it, but it has not held.
+	FaultLightSignal = "LightSignal"
+	// FaultObserved: the signal that asks for it is only observed, so it would have been isolated.
+	FaultObserved = "Observed"
+	// FaultClusterLimit: as many nodes of the cluster are isolated as may be. It is isolated once one is released.
 	FaultClusterLimit = "ClusterLimit"
 	// FaultVirtualNode: the taints of a virtual node do not reach the cluster.
 	FaultVirtualNode = "VirtualNode"
-	// FaultStopped: a person ended the isolation while the alerts were firing.
+	// FaultSilenced: a silence matched when it would have been isolated. It is once the silence ends.
+	FaultSilenced = "Silenced"
+	// FaultStopped: a person stopped the fault while its signals held.
 	FaultStopped = "Stopped"
 )
 
+// Why a Fault of a FaultRule ended.
+const (
+	FaultEndRecovered    = "Recovered"
+	FaultEndStopped      = "Stopped"
+	FaultEndRuleDisabled = "RuleDisabled"
+)
+
+// The kinds of signal, named after the fields of FaultSource.
+const (
+	FaultSignalMetric        = "metric"
+	FaultSignalLog           = "log"
+	FaultSignalNodeCondition = "nodeCondition"
+	FaultSignalFailureCause  = "failureCause"
+)
+
 type FaultSpec struct {
-	// The id used by NodeAgent for monitoring.
+	// The id used by NodeAgent for monitoring. For a Fault of a FaultRule it is the rule's ID.
 	MonitorId string `json:"monitorId"`
 	// Fault message
 	Message string `json:"message,omitempty"`
@@ -52,37 +73,53 @@ type FaultSpec struct {
 	Action string `json:"action,omitempty"`
 	// Whether the fault is auto repaired or not. default true
 	IsAutoRepairEnabled bool `json:"isAutoRepairEnabled,omitempty"`
-	// Source is alert for a Fault from alerts, and empty for the others.
+	// Source is rule for a Fault of a FaultRule, and empty for the others.
 	// +optional
 	Source string `json:"source,omitempty"`
-	// Severity is the AlertRule's, for a Fault from alerts.
+	// Rule is the FaultRule.
+	// +optional
+	Rule string `json:"rule,omitempty"`
+	// Severity is the FaultRule's.
 	// +optional
 	Severity string `json:"severity,omitempty"`
-	// NotIsolatedReason is why a Fault from alerts has no action. It is decided when the Fault is made, or when a
-	// person stops it, and not again: the node is not isolated later on its own.
+	// CheckIds are the checks of the node-agent among the signals that have held, by which failover knows the Fault.
+	// +optional
+	// +listType=set
+	CheckIds []string `json:"checkIds,omitempty"`
+	// NotIsolatedReason is why a Fault of a FaultRule has no action. It is worked out again as the rule, its signals and
+	// the isolated nodes change.
 	// +optional
 	NotIsolatedReason string `json:"notIsolatedReason,omitempty"`
-	// StoppedBy is who stopped a Fault from alerts while they were firing, and StoppedAt when. The Fault stays until
-	// they resolve, so they do not make another.
+	// StoppedBy is who stopped a Fault of a FaultRule while its signals held, and StoppedAt when. The Fault stays until
+	// they are gone, so they do not make another.
 	// +optional
 	StoppedBy string `json:"stoppedBy,omitempty"`
 	// +optional
 	StoppedAt *metav1.Time `json:"stoppedAt,omitempty"`
 }
 
-// FaultAlert is an alert of a Fault.
-type FaultAlert struct {
-	// ID is the alert's id in the alert center: <cluster>.<object name without its prefix>.
-	ID string `json:"id"`
-	// StartsAt is when its last firing began.
+// FaultSignal is a signal of a FaultRule that has held during the Fault.
+type FaultSignal struct {
+	// Source is the name of the signal in the rule.
+	Source string `json:"source"`
+	// Kind is metric, log, nodeCondition or failureCause.
+	Kind string `json:"kind"`
+	// Active is set while the signal holds, or while it cannot be seen after it held.
+	Active bool `json:"active"`
+	// Lost is set while an active signal is not reported any more, which is not a recovery.
+	// +optional
+	Lost bool `json:"lost,omitempty"`
+	// StartsAt is when it last began to hold.
 	StartsAt metav1.Time `json:"startsAt"`
-	// ResolvedAt is when it resolved; empty while it fires, and while it is stale.
+	// EndsAt is when it was gone; empty while it is active.
 	// +optional
-	ResolvedAt *metav1.Time `json:"resolvedAt,omitempty"`
-	// Stale is set while the alert is over only because its source stopped reporting it, or because its object went
-	// before it resolved, neither of which is a recovery.
+	EndsAt *metav1.Time `json:"endsAt,omitempty"`
 	// +optional
-	Stale bool `json:"stale,omitempty"`
+	Message string `json:"message,omitempty"`
+	// Alerts are the names of the data plane's Alerts the signal is active for, at most 20.
+	// +optional
+	// +listType=set
+	Alerts []string `json:"alerts,omitempty"`
 }
 
 type FaultStatus struct {
@@ -90,20 +127,25 @@ type FaultStatus struct {
 	Phase FaultPhase `json:"phase,omitempty"`
 	// The last update time of fault
 	UpdateTime *metav1.Time `json:"updateTime,omitempty"`
-	// Alerts are the alerts of a Fault from alerts, at most 50; AlertCount counts the others too.
+	// Signals are the signals of a Fault of a FaultRule that have held.
 	// +optional
 	// +listType=map
-	// +listMapKey=id
-	Alerts []FaultAlert `json:"alerts,omitempty"`
-	// +optional
-	AlertCount int32 `json:"alertCount,omitempty"`
-	// RecoveredAt is since when every alert has been resolved.
+	// +listMapKey=source
+	Signals []FaultSignal `json:"signals,omitempty"`
+	// RecoveredAt is since when every signal has been gone.
 	// +optional
 	RecoveredAt *metav1.Time `json:"recoveredAt,omitempty"`
-	// NotifiedAt is when the rule's channels were told that a limit kept the node from being isolated, or that only
-	// stale alerts keep it isolated.
+	// IsolationSource is the signal the node is isolated for, or would be.
 	// +optional
-	NotifiedAt *metav1.Time `json:"notifiedAt,omitempty"`
+	IsolationSource string `json:"isolationSource,omitempty"`
+	// IsolatedAt is when the node was last isolated, and ReleasedAt when it was released.
+	// +optional
+	IsolatedAt *metav1.Time `json:"isolatedAt,omitempty"`
+	// +optional
+	ReleasedAt *metav1.Time `json:"releasedAt,omitempty"`
+	// EndReason is why the Fault ended: Recovered, Stopped or RuleDisabled. It is written before the object is deleted.
+	// +optional
+	EndReason string `json:"endReason,omitempty"`
 }
 
 // +genclient
@@ -136,9 +178,14 @@ func init() {
 	SchemeBuilder.Register(&Fault{}, &FaultList{})
 }
 
-// IsFromAlerts reports whether the firing alerts of an AlertRule made the fault.
-func (f *Fault) IsFromAlerts() bool {
-	return f != nil && f.Spec.Source == FaultSourceAlert
+// IsFromRule reports whether a FaultRule made the fault, or took it over.
+func (f *Fault) IsFromRule() bool {
+	return f != nil && f.Spec.Source == FaultSourceRule
+}
+
+// SignalLost reports whether a signal of the fault is not reported any more.
+func (f *Fault) SignalLost() bool {
+	return f != nil && slices.ContainsFunc(f.Status.Signals, func(s FaultSignal) bool { return s.Active && s.Lost })
 }
 
 // IsEnd returns true if the fault has ended (completed or failed).

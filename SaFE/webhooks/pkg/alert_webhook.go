@@ -66,10 +66,6 @@ func (v *AlertRuleValidator) Handle(ctx context.Context, req admission.Request) 
 	if !rule.DeletionTimestamp.IsZero() {
 		return admission.Allowed("")
 	}
-	if rule.Spec.Fault != nil && len(rule.Name) > v1.MaxFaultRuleName {
-		return handleError(v1.AlertRuleKind, commonerrors.NewBadRequest(fmt.Sprintf("spec.fault: the name of a rule with a fault block has at most %d "+
-			"characters, since the taint of the node is named after it; %s has %d", v1.MaxFaultRuleName, rule.Name, len(rule.Name))))
-	}
 	if req.Operation == admissionv1.Create {
 		if err := nameIsFree(ctx, v.Client, &v1.FaultRule{}, v1.FaultRuleKind, rule.Name); err != nil {
 			return handleError(v1.AlertRuleKind, err)

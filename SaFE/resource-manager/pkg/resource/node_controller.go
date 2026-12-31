@@ -559,7 +559,8 @@ func (r *NodeReconciler) updateK8sNodeTaints(adminNode *v1.Node, k8sNode *corev1
 	return true
 }
 
-// clearConditions removes node conditions that correspond to removed faults.
+// clearConditions removes node conditions that correspond to removed faults. Those a FaultRule judges stay: the
+// node-agent takes them back itself, and the rule would never see one that is removed before its fault is made.
 func (r *NodeReconciler) clearConditions(ctx context.Context,
 	adminNode *v1.Node, k8sClient kubernetes.Interface, k8sNode *corev1.Node) error {
 	labelSelector := labels.SelectorFromSet(map[string]string{v1.NodeIdLabel: adminNode.Name})
@@ -569,6 +570,10 @@ func (r *NodeReconciler) clearConditions(ctx context.Context,
 	for _, f := range faultList {
 		specMonitorId.Insert(f.Spec.MonitorId)
 	}
+	claimed, err := claimedIds(ctx, r.Client, adminNode.GetSpecCluster())
+	if err != nil {
+		return err
+	}
 	shouldUpdate := false
 	var reservedConditions []corev1.NodeCondition
 	for i, cond := range k8sNode.Status.Conditions {
@@ -577,7 +582,7 @@ func (r *NodeReconciler) clearConditions(ctx context.Context,
 			continue
 		}
 		monitorId := v1.GetIdByTaintKey(string(cond.Type))
-		if specMonitorId.Has(monitorId) {
+		if specMonitorId.Has(monitorId) || claimed[strings.ToLower(monitorId)] {
 			reservedConditions = append(reservedConditions, k8sNode.Status.Conditions[i])
 			continue
 		}
@@ -588,7 +593,6 @@ func (r *NodeReconciler) clearConditions(ctx context.Context,
 		return nil
 	}
 
-	var err error
 	k8sNode.Status.Conditions = reservedConditions
 	k8sNode, err = k8sClient.CoreV1().Nodes().UpdateStatus(ctx, k8sNode, metav1.UpdateOptions{})
 	if err != nil {

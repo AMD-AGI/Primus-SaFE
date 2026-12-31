@@ -9,6 +9,7 @@ import (
 	"context"
 	"fmt"
 	"reflect"
+	"strings"
 	"sync"
 	"time"
 
@@ -618,12 +619,19 @@ func (r *NodeK8sReconciler) syncK8sStatus(ctx context.Context, adminNode *v1.Nod
 	return nil
 }
 
-// processFault processes node condition changes and creates or deletes faults accordingly.
+// processFault processes node condition changes and creates or deletes faults accordingly. The conditions a FaultRule
+// judges are left to the FaultEngine.
 func (r *NodeK8sReconciler) processFault(ctx context.Context, adminNode *v1.Node, message *nodeQueueMessage) error {
 	faultConfigMap, err := GetFaultConfigmap(ctx, r.Client)
 	if err != nil || len(faultConfigMap) == 0 {
 		return err
 	}
+
+	claimed, err := claimedIds(ctx, r.Client, message.clusterName)
+	if err != nil {
+		return err
+	}
+	isClaimed := func(t corev1.NodeConditionType) bool { return claimed[strings.ToLower(getIdByConditionType(t))] }
 
 	oldConditionMap := make(map[corev1.NodeConditionType]corev1.ConditionStatus)
 	for i := range message.oldConditions {
@@ -635,7 +643,7 @@ func (r *NodeK8sReconciler) processFault(ctx context.Context, adminNode *v1.Node
 		newConditionSet.Insert(string(newCondition.Type))
 		oldCondStatus, ok := oldConditionMap[newCondition.Type]
 		// Skip if no changes are detected
-		if ok && oldCondStatus == newCondition.Status {
+		if ok && oldCondStatus == newCondition.Status || isClaimed(newCondition.Type) {
 			continue
 		}
 		if shouldCreateFault(newCondition) {
@@ -654,7 +662,7 @@ func (r *NodeK8sReconciler) processFault(ctx context.Context, adminNode *v1.Node
 		}
 	}
 	for _, oldCondition := range message.oldConditions {
-		if newConditionSet.Has(string(oldCondition.Type)) {
+		if newConditionSet.Has(string(oldCondition.Type)) || isClaimed(oldCondition.Type) {
 			continue
 		}
 		if f := generateFaultOnDeletion(faultNode, oldCondition, faultConfigMap); f != nil {

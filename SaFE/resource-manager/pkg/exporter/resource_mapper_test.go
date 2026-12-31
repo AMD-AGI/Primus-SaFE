@@ -118,16 +118,18 @@ func TestFaultMapper(t *testing.T) {
 	res := faultMapper(u)
 	assert.Equal(t, res.Uid, string(fault.UID))
 	assert.Equal(t, res.MonitorId, "m1")
-	assert.Assert(t, !res.Source.Valid && !res.Detail.Valid, "a fault that is not from alerts: %+v", res)
+	assert.Assert(t, !res.Source.Valid && !res.Detail.Valid, "a fault that is not of a rule: %+v", res)
 
-	fault.Spec.Source, fault.Spec.Severity, fault.Spec.NotIsolatedReason = v1.FaultSourceAlert, "critical", v1.FaultHourlyLimit
-	fault.Status.AlertCount = 3
+	fault.Spec.Source, fault.Spec.Severity, fault.Spec.NotIsolatedReason = v1.FaultSourceRule, "critical", v1.FaultClusterLimit
+	fault.Spec.Rule, fault.Spec.Node = "gpu-lost", &v1.FaultNode{ClusterName: "c1", AdminName: "n1"}
 	u, err = unstructured.ConvertObjectToUnstructured(fault)
 	assert.NilError(t, err)
 	res = faultMapper(u)
-	assert.Equal(t, res.Source.String, "alert")
+	assert.Equal(t, res.Source.String, "rule")
+	assert.Equal(t, res.Rule.String, "gpu-lost")
+	assert.Equal(t, res.SubjectKind.String+"/"+res.SubjectName.String, "Node/n1")
 	assert.Equal(t, res.Severity.String, "critical")
-	assert.Equal(t, res.Detail.String, `{"notIsolatedReason":"HourlyLimit","alertCount":3}`)
+	assert.Equal(t, res.Detail.String, `{"notIsolatedReason":"ClusterLimit"}`)
 }
 
 func TestOpsJobMapper(t *testing.T) {

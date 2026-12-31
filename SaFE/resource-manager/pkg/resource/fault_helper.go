@@ -25,9 +25,6 @@ import (
 )
 
 const (
-	// NodeNotReady represents node not ready condition
-	NodeNotReady = "NotReady"
-
 	ToggleOn = "on"
 )
 
@@ -218,11 +215,25 @@ func getIdByConditionType(condType corev1.NodeConditionType) string {
 	switch {
 	case isPrimusCondition(condType):
 		return v1.GetIdByTaintKey(string(condType))
-	case condType == corev1.NodeReady:
-		return NodeNotReady
 	default:
-		return string(condType)
+		return commonfaults.ConditionId(string(condType))
 	}
+}
+
+// claimedIds are the IDs, in lower case, of the node conditions the FaultRules judge on a cluster.
+func claimedIds(ctx context.Context, cli client.Client, clusterName string) (map[string]bool, error) {
+	if clusterName == "" {
+		return nil, nil
+	}
+	rules := &v1.FaultRuleList{}
+	if err := cli.List(ctx, rules); err != nil || len(rules.Items) == 0 {
+		return nil, err
+	}
+	cluster := &v1.Cluster{}
+	if err := cli.Get(ctx, client.ObjectKey{Name: clusterName}, cluster); err != nil {
+		return nil, client.IgnoreNotFound(err)
+	}
+	return commonfaults.ClaimedIds(rules.Items, cluster), nil
 }
 
 // isValidFault checks if the current fault matches any node condition.

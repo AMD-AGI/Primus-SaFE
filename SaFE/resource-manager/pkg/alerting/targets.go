@@ -42,7 +42,7 @@ func (d *Dispatcher) silenced(ctx context.Context, set labels.Set, now time.Time
 }
 
 // activeSilences are the silences in effect at now.
-func (d *Dispatcher) activeSilences(ctx context.Context, now time.Time) ([]v1.AlertSilence, error) {
+func (d *alertWatchers) activeSilences(ctx context.Context, now time.Time) ([]v1.AlertSilence, error) {
 	silences := &v1.AlertSilenceList{}
 	if err := d.client.List(ctx, silences); err != nil {
 		return nil, err

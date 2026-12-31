@@ -185,16 +185,16 @@ func TestFaultHandleConfigmapEvent(t *testing.T) {
 
 func pointerStr(s string) *string { return &s }
 
-// A Fault from alerts has no node condition and no entry in the configuration: neither a restart, which sends a Create
+// A Fault of a FaultRule has no node condition and no entry in the configuration: neither a restart, which sends a Create
 // for every node, nor a change of the configuration deletes it. It does go with its node.
-func TestFaultFromAlertsSurvivesRestartsAndConfigChanges(t *testing.T) {
+func TestFaultOfARuleSurvivesRestartsAndConfigChanges(t *testing.T) {
 	node := &v1.Node{ObjectMeta: metav1.ObjectMeta{Name: "n1"}}
 	node.Spec.Cluster = pointerStr("c1")
 	fault := func(name, id, source string) *v1.Fault {
 		return &v1.Fault{ObjectMeta: metav1.ObjectMeta{Name: name, Labels: map[string]string{v1.NodeIdLabel: "n1"}},
 			Spec: v1.FaultSpec{MonitorId: id, Source: source, Node: &v1.FaultNode{ClusterName: "c1", AdminName: "n1"}}}
 	}
-	r := newFaultReconciler(t, node, fault("n1-alert-gpu-hang", "alert-gpu-hang", v1.FaultSourceAlert))
+	r := newFaultReconciler(t, node, fault("n1-gpu-hang", "gpu-hang", v1.FaultSourceRule))
 	q := resWorkQueue()
 	defer q.ShutDown()
 	left := func() []string {
@@ -219,7 +219,7 @@ func TestFaultFromAlertsSurvivesRestartsAndConfigChanges(t *testing.T) {
 	} {
 		assert.NoError(t, r.Create(context.Background(), fault("n1-001", "001", "")), name)
 		happen()
-		assert.Equal(t, []string{"n1-alert-gpu-hang"}, left(), name)
+		assert.Equal(t, []string{"n1-gpu-hang"}, left(), name)
 	}
 
 	gone := node.DeepCopy()
@@ -229,11 +229,11 @@ func TestFaultFromAlertsSurvivesRestartsAndConfigChanges(t *testing.T) {
 }
 
 // Two rules' Faults on a node have a taint each: ending one leaves the node isolated.
-func TestFaultsFromAlertsHaveTheirOwnTaints(t *testing.T) {
+func TestFaultsOfRulesHaveTheirOwnTaints(t *testing.T) {
 	node := &v1.Node{ObjectMeta: metav1.ObjectMeta{Name: "n1"}, Spec: v1.NodeSpec{Cluster: pointer.String("c1")}}
 	fault := func(rule string) *v1.Fault {
-		return &v1.Fault{ObjectMeta: metav1.ObjectMeta{Name: "n1-alert-" + rule}, Spec: v1.FaultSpec{MonitorId: commonfaults.AlertMonitorId(rule),
-			Source: v1.FaultSourceAlert, Action: "taint", Node: &v1.FaultNode{ClusterName: "c1", AdminName: "n1"}}}
+		return &v1.Fault{ObjectMeta: metav1.ObjectMeta{Name: "n1-" + rule}, Spec: v1.FaultSpec{MonitorId: rule,
+			Source: v1.FaultSourceRule, Action: "taint", Node: &v1.FaultNode{ClusterName: "c1", AdminName: "n1"}}}
 	}
 	hang, ecc := fault("gpu-hang"), fault("gpu-ecc")
 	r := newFaultReconciler(t, node, hang, ecc)
@@ -250,12 +250,12 @@ func TestFaultsFromAlertsHaveTheirOwnTaints(t *testing.T) {
 		_, err := r.processFault(context.Background(), f)
 		assert.NoError(t, err)
 	}
-	assert.Equal(t, []string{"primus-safe.alert-gpu-hang", "primus-safe.alert-gpu-ecc"}, taints())
+	assert.Equal(t, []string{"primus-safe.gpu-hang", "primus-safe.gpu-ecc"}, taints())
 
 	// Stopping one takes its action away, which removes its taint and keeps the Fault.
 	hang.Spec.Action = ""
 	assert.NoError(t, r.Update(context.Background(), hang))
 	_, err := r.processFault(context.Background(), hang)
 	assert.NoError(t, err)
-	assert.Equal(t, []string{"primus-safe.alert-gpu-ecc"}, taints())
+	assert.Equal(t, []string{"primus-safe.gpu-ecc"}, taints())
 }

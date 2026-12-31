@@ -268,7 +268,7 @@ func TestSyncMachineStatus(t *testing.T) {
 	clusterName := "cluster"
 	adminNode := genMockAdminNode("node1", clusterName, nodeFlavor)
 	adminNode.Status.MachineStatus = v1.MachineStatus{
-		Phase: NodeNotReady,
+		Phase: commonfaults.NodeNotReady,
 	}
 	secret := genMockSecret()
 	adminNode.Spec.SSHSecret = commonutils.GenObjectReference(secret.TypeMeta, secret.ObjectMeta)
@@ -330,13 +330,13 @@ func TestUpdateK8sNodeTaints(t *testing.T) {
 	adminNode := genMockAdminNode("node1", clusterName, nodeFlavor)
 	adminNode.Spec.Taints = []corev1.Taint{{Key: commonfaults.GenerateTaintKey("001"), Effect: corev1.TaintEffectNoSchedule}}
 	k8sNode := genMockK8sNode(adminNode.Name, clusterName, nodeFlavor.Name, "")
-	k8sNode.Spec.Taints = []corev1.Taint{{Key: NodeNotReady, Effect: corev1.TaintEffectNoSchedule}}
+	k8sNode.Spec.Taints = []corev1.Taint{{Key: commonfaults.NodeNotReady, Effect: corev1.TaintEffectNoSchedule}}
 
 	r := newMockNodeReconciler(nil)
 	resp := r.updateK8sNodeTaints(adminNode, k8sNode)
 	assert.Equal(t, resp, true)
 	assert.Equal(t, len(k8sNode.Spec.Taints), 2)
-	assert.Equal(t, k8sNode.Spec.Taints[0].Key, NodeNotReady)
+	assert.Equal(t, k8sNode.Spec.Taints[0].Key, commonfaults.NodeNotReady)
 	assert.Equal(t, k8sNode.Spec.Taints[1].Key, "primus-safe.001")
 }
 

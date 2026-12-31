@@ -150,10 +150,14 @@ type Fault struct {
 	UpdateTime     pq.NullTime    `db:"update_time"`
 	DeletionTime   pq.NullTime    `db:"deletion_time"`
 	IsAutoRepaired bool           `db:"is_auto_repaired"`
-	// Source, Severity and Detail are those of a fault from alerts; Detail is a faults.Detail as JSON.
-	Source   sql.NullString `db:"source"`
-	Severity sql.NullString `db:"severity"`
-	Detail   sql.NullString `db:"detail"`
+	// Source, Severity, Detail and the rest are those of a fault of a FaultRule; Detail is a faults.Detail as JSON, and
+	// SubjectName the name in SaFE of the node or the workload.
+	Source      sql.NullString `db:"source"`
+	Severity    sql.NullString `db:"severity"`
+	Detail      sql.NullString `db:"detail"`
+	Rule        sql.NullString `db:"rule"`
+	SubjectKind sql.NullString `db:"subject_kind"`
+	SubjectName sql.NullString `db:"subject_name"`
 }
 
 // GetFaultFieldTags returns the FaultFieldTags value.

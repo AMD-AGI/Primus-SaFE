@@ -106,10 +106,14 @@ data:
     create index if not exists T_FAULT_UUID_INDEX on fault (uid);
     create index if not exists T_FAULT_CREATION_TIME_INDEX on fault (creation_time);
 
-    -- A fault from alerts: source is 'alert', and detail (JSON) has its alerts, why the node is not isolated and who stopped it
+    -- A fault of a FaultRule: source is 'rule', and detail (JSON) has its signals, its isolation, who stopped it and why it ended
     alter table fault add column if not exists source VARCHAR(16);
     alter table fault add column if not exists severity VARCHAR(16);
     alter table fault add column if not exists detail TEXT;
+    alter table fault add column if not exists rule VARCHAR(64);
+    alter table fault add column if not exists subject_kind VARCHAR(16);
+    alter table fault add column if not exists subject_name VARCHAR(128);
+    create index if not exists T_FAULT_SUBJECT_INDEX on fault (subject_kind, subject_name);
 
     create table if not exists ops_job
     (

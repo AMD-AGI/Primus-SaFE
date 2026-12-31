@@ -225,9 +225,14 @@ func faultMapper(obj *unstructured.Unstructured) *dbclient.Fault {
 		Source:         dbutils.NullString(fault.Spec.Source),
 		Severity:       dbutils.NullString(fault.Spec.Severity),
 		Detail:         dbutils.NullString(commonfaults.EncodeDetail(fault)),
+		Rule:           dbutils.NullString(fault.Spec.Rule),
 	}
 	if fault.Spec.Node != nil {
 		result.Node = dbutils.NullString(fault.Spec.Node.AdminName)
+		if fault.IsFromRule() {
+			result.SubjectKind = dbutils.NullString(string(v1.FaultSubjectNode))
+			result.SubjectName = dbutils.NullString(fault.Spec.Node.AdminName)
+		}
 	}
 	return result
 }
