@@ -8,6 +8,7 @@ package webhooks
 import (
 	"context"
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -65,14 +66,21 @@ func nameIsFree(ctx context.Context, cli client.Client, other client.Object, kin
 	return client.IgnoreNotFound(err)
 }
 
-// idIsFree refuses the ID of another rule: the two would share a taint, and the end of one's fault would remove it.
+// checkID is an ID of three digits, which the checks of the node-agent and the platform's own taints have.
+var checkID = regexp.MustCompile(`^[0-9]{3}$`)
+
+// idIsFree refuses the ID of another rule: the two would share a taint, and the end of one's fault would remove it. The
+// taint and the fault are named in lower case, so IDs that differ in case only are the same.
 func (v *FaultRuleValidator) idIsFree(ctx context.Context, rule *v1.FaultRule) error {
+	if checkID.MatchString(rule.RuleID()) {
+		return commonerrors.NewBadRequest(fmt.Sprintf("spec.id: %s is of the form of a node check's ID", rule.RuleID()))
+	}
 	rules := &v1.FaultRuleList{}
 	if err := v.List(ctx, rules); err != nil {
 		return err
 	}
 	for i := range rules.Items {
-		if other := &rules.Items[i]; other.Name != rule.Name && other.RuleID() == rule.RuleID() {
+		if other := &rules.Items[i]; other.Name != rule.Name && strings.EqualFold(other.RuleID(), rule.RuleID()) {
 			return commonerrors.NewBadRequest(fmt.Sprintf("spec.id: FaultRule %s has the ID %q already, and the taint of a node is named after it", other.Name, rule.RuleID()))
 		}
 	}

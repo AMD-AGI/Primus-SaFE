@@ -133,7 +133,8 @@ func TestFaultRuleValidatorKeepsNamesAndIDsApart(t *testing.T) {
 	assertRefused(t, faults.Handle(ctx, newRequest(t, admissionv1.Create, nodeFaultRule("an-alert", nil), nil)), "AlertRule an-alert has this name")
 	assertRefused(t, alerts.Handle(ctx, newRequest(t, admissionv1.Create, metricRule("node-not-ready", "up == 0"), nil)), "FaultRule node-not-ready has this name")
 	assertRefused(t, faults.Handle(ctx, newRequest(t, admissionv1.Create, nodeFaultRule("other", func(s *v1.FaultRuleSpec) { s.ID = "NotReady" }), nil)), "has the ID")
-	assertRefused(t, faults.Handle(ctx, newRequest(t, admissionv1.Create, nodeFaultRule("NotReady", nil), nil)), "has the ID")
+	assertRefused(t, faults.Handle(ctx, newRequest(t, admissionv1.Create, nodeFaultRule("notready", nil), nil)), "has the ID")
+	assertRefused(t, faults.Handle(ctx, newRequest(t, admissionv1.Create, nodeFaultRule("501", nil), nil)), "a node check's ID")
 	resp := faults.Handle(ctx, newRequest(t, admissionv1.Update, taken, taken))
 	assert.Assert(t, resp.Allowed, "%v", resp.Result)
 
