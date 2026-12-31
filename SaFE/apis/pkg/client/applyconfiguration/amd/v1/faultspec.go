@@ -13,7 +13,7 @@ import (
 // FaultSpecApplyConfiguration represents a declarative configuration of the FaultSpec type for use
 // with apply.
 type FaultSpecApplyConfiguration struct {
-	// The id used by NodeAgent for monitoring.
+	// The id used by NodeAgent for monitoring. For a Fault of a FaultRule it is the rule's ID.
 	MonitorId *string `json:"monitorId,omitempty"`
 	// Fault message
 	Message *string `json:"message,omitempty"`
@@ -23,15 +23,19 @@ type FaultSpecApplyConfiguration struct {
 	Action *string `json:"action,omitempty"`
 	// Whether the fault is auto repaired or not. default true
 	IsAutoRepairEnabled *bool `json:"isAutoRepairEnabled,omitempty"`
-	// Source is alert for a Fault from alerts, and empty for the others.
+	// Source is rule for a Fault of a FaultRule, and empty for the others.
 	Source *string `json:"source,omitempty"`
-	// Severity is the AlertRule's, for a Fault from alerts.
+	// Rule is the FaultRule.
+	Rule *string `json:"rule,omitempty"`
+	// Severity is the FaultRule's.
 	Severity *string `json:"severity,omitempty"`
-	// NotIsolatedReason is why a Fault from alerts has no action. It is decided when the Fault is made, or when a
-	// person stops it, and not again: the node is not isolated later on its own.
+	// CheckIds are the checks of the node-agent among the signals that have held, by which failover knows the Fault.
+	CheckIds []string `json:"checkIds,omitempty"`
+	// NotIsolatedReason is why a Fault of a FaultRule has no action. It is worked out again as the rule, its signals and
+	// the isolated nodes change.
 	NotIsolatedReason *string `json:"notIsolatedReason,omitempty"`
-	// StoppedBy is who stopped a Fault from alerts while they were firing, and StoppedAt when. The Fault stays until
-	// they resolve, so they do not make another.
+	// StoppedBy is who stopped a Fault of a FaultRule while its signals held, and StoppedAt when. The Fault stays until
+	// they are gone, so they do not make another.
 	StoppedBy *string      `json:"stoppedBy,omitempty"`
 	StoppedAt *metav1.Time `json:"stoppedAt,omitempty"`
 }
@@ -90,11 +94,29 @@ func (b *FaultSpecApplyConfiguration) WithSource(value string) *FaultSpecApplyCo
 	return b
 }
 
+// WithRule sets the Rule field in the declarative configuration to the given value
+// and returns the receiver, so that objects can be built by chaining "With" function invocations.
+// If called multiple times, the Rule field is set to the value of the last call.
+func (b *FaultSpecApplyConfiguration) WithRule(value string) *FaultSpecApplyConfiguration {
+	b.Rule = &value
+	return b
+}
+
 // WithSeverity sets the Severity field in the declarative configuration to the given value
 // and returns the receiver, so that objects can be built by chaining "With" function invocations.
 // If called multiple times, the Severity field is set to the value of the last call.
 func (b *FaultSpecApplyConfiguration) WithSeverity(value string) *FaultSpecApplyConfiguration {
 	b.Severity = &value
+	return b
+}
+
+// WithCheckIds adds the given value to the CheckIds field in the declarative configuration
+// and returns the receiver, so that objects can be build by chaining "With" function invocations.
+// If called multiple times, values provided by each call will be appended to the CheckIds field.
+func (b *FaultSpecApplyConfiguration) WithCheckIds(values ...string) *FaultSpecApplyConfiguration {
+	for i := range values {
+		b.CheckIds = append(b.CheckIds, values[i])
+	}
 	return b
 }
 

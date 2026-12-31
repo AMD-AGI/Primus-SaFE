@@ -15,7 +15,6 @@ import (
 	"testing"
 	"time"
 
-	sqrl "github.com/Masterminds/squirrel"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
@@ -31,7 +30,6 @@ import (
 	"github.com/AMD-AIG-AIMA/SAFE/apis/pkg/client/clientset/versioned"
 	amdfake "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/client/clientset/versioned/fake"
 	amdlisters "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/client/listers/amd/v1"
-	dbclient "github.com/AMD-AIG-AIMA/SAFE/common/pkg/database/client"
 	dbmodel "github.com/AMD-AIG-AIMA/SAFE/common/pkg/database/client/model"
 	commonclient "github.com/AMD-AIG-AIMA/SAFE/common/pkg/k8sclient"
 	alerttopic "github.com/AMD-AIG-AIMA/SAFE/common/pkg/notification/topic/alert"
@@ -52,17 +50,6 @@ type fakeStore struct {
 	deleteCalls []time.Time
 	openBefore  time.Time
 	listCalls   int
-	// faults are the rows SelectFaults answers, faultsErr its error and faultsQuery what it was last asked.
-	faults      []*dbclient.Fault
-	faultsErr   error
-	faultsQuery string
-}
-
-func (f *fakeStore) SelectFaults(_ context.Context, query sqrl.Sqlizer, _ []string, _, _ int) ([]*dbclient.Fault, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.faultsQuery, _, _ = query.ToSql()
-	return f.faults, f.faultsErr
 }
 
 func newFakeStore() *fakeStore { return &fakeStore{byUID: map[string]*dbmodel.Notification{}} }

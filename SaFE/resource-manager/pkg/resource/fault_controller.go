@@ -82,7 +82,7 @@ func (r *FaultReconciler) handleNodeEvent() handler.EventHandler {
 			labelSelector := labels.SelectorFromSet(map[string]string{v1.NodeIdLabel: node.Name})
 			faultList, _ := listFaults(ctx, r.Client, labelSelector)
 			for _, f := range faultList {
-				if !f.IsFromAlerts() && !isValidFault(&f, node) {
+				if !f.IsFromRule() && !isValidFault(&f, node) {
 					r.Delete(ctx, &f)
 				}
 			}
@@ -123,7 +123,7 @@ func (r *FaultReconciler) handleConfigmapEvent() handler.EventHandler {
 			configs := parseFaultConfig(configmap)
 			faultList, _ := listFaults(ctx, r.Client, labels.Everything())
 			for _, f := range faultList {
-				if f.IsFromAlerts() {
+				if f.IsFromRule() {
 					continue
 				}
 				conf, ok := configs[f.Spec.MonitorId]
@@ -149,7 +149,7 @@ func (r *FaultReconciler) handleConfigmapEvent() handler.EventHandler {
 				labelSelector := labels.SelectorFromSet(map[string]string{v1.FaultMonitorId: oldConf.Id})
 				newConf, ok := newConfigs[key]
 				if !ok || (oldConf.IsEnable() && !newConf.IsEnable()) {
-					if err := r.deleteFaults(ctx, labelSelector, nil); err != nil {
+					if err := r.deleteFaults(ctx, labelSelector, notFromRule); err != nil {
 						klog.ErrorS(err, "failed to delete faults")
 					}
 				} else if oldConf.Action != newConf.Action {
@@ -165,13 +165,15 @@ func (r *FaultReconciler) handleConfigmapEvent() handler.EventHandler {
 			if !ok || configmap.Name != common.PrimusFault {
 				return
 			}
-			// A Fault from alerts does not come from the configuration.
-			if err := r.deleteFaults(ctx, labels.Everything(), func(f *v1.Fault) bool { return !f.IsFromAlerts() }); err != nil {
+			if err := r.deleteFaults(ctx, labels.Everything(), notFromRule); err != nil {
 				klog.ErrorS(err, "failed to delete faults")
 			}
 		},
 	}
 }
+
+// notFromRule selects the faults the configuration makes; the FaultEngine ends those of a FaultRule.
+func notFromRule(f *v1.Fault) bool { return !f.IsFromRule() }
 
 // deleteFaults deletes faults matching the given label selector with retry logic, those keep selects when it is given.
 func (r *FaultReconciler) deleteFaults(ctx context.Context, labelSelector labels.Selector, selects func(*v1.Fault) bool) error {

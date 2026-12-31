@@ -46,8 +46,6 @@ func ForKind(kind schema.GroupVersionKind) interface{} {
 		return &amdv1.AddonTemplateStatusApplyConfiguration{}
 	case v1.SchemeGroupVersion.WithKind("Alert"):
 		return &amdv1.AlertApplyConfiguration{}
-	case v1.SchemeGroupVersion.WithKind("AlertFault"):
-		return &amdv1.AlertFaultApplyConfiguration{}
 	case v1.SchemeGroupVersion.WithKind("AlertMatcher"):
 		return &amdv1.AlertMatcherApplyConfiguration{}
 	case v1.SchemeGroupVersion.WithKind("AlertNotification"):
@@ -104,8 +102,6 @@ func ForKind(kind schema.GroupVersionKind) interface{} {
 		return &amdv1.FailureCauseSourceApplyConfiguration{}
 	case v1.SchemeGroupVersion.WithKind("Fault"):
 		return &amdv1.FaultApplyConfiguration{}
-	case v1.SchemeGroupVersion.WithKind("FaultAlert"):
-		return &amdv1.FaultAlertApplyConfiguration{}
 	case v1.SchemeGroupVersion.WithKind("FaultNode"):
 		return &amdv1.FaultNodeApplyConfiguration{}
 	case v1.SchemeGroupVersion.WithKind("FaultNotification"):
@@ -120,6 +116,8 @@ func ForKind(kind schema.GroupVersionKind) interface{} {
 		return &amdv1.FaultRuleStatusApplyConfiguration{}
 	case v1.SchemeGroupVersion.WithKind("FaultRuleSubject"):
 		return &amdv1.FaultRuleSubjectApplyConfiguration{}
+	case v1.SchemeGroupVersion.WithKind("FaultSignal"):
+		return &amdv1.FaultSignalApplyConfiguration{}
 	case v1.SchemeGroupVersion.WithKind("FaultSource"):
 		return &amdv1.FaultSourceApplyConfiguration{}
 	case v1.SchemeGroupVersion.WithKind("FaultSourceOverride"):

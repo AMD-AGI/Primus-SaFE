@@ -18,6 +18,7 @@ import (
 
 	v1 "github.com/AMD-AIG-AIMA/SAFE/apis/pkg/apis/amd/v1"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/common"
+	commonfaults "github.com/AMD-AIG-AIMA/SAFE/common/pkg/faults"
 )
 
 func TestFaultConfigIsEnable(t *testing.T) {
@@ -58,17 +59,17 @@ func TestIsK8sCondition(t *testing.T) {
 }
 
 func TestGetIdByConditionType(t *testing.T) {
-	assert.Equal(t, NodeNotReady, getIdByConditionType(corev1.NodeReady))
+	assert.Equal(t, commonfaults.NodeNotReady, getIdByConditionType(corev1.NodeReady))
 	assert.Equal(t, string(corev1.NodeDiskPressure), getIdByConditionType(corev1.NodeDiskPressure))
 }
 
 func TestGenerateFaultOnCreation(t *testing.T) {
 	node := &v1.FaultNode{AdminName: "n1", ClusterName: "c1"}
-	cm := map[string]*FaultConfig{NodeNotReady: {Id: NodeNotReady, Action: "restart"}}
+	cm := map[string]*FaultConfig{commonfaults.NodeNotReady: {Id: commonfaults.NodeNotReady, Action: "restart"}}
 	cond := corev1.NodeCondition{Type: corev1.NodeReady, Status: corev1.ConditionFalse, Message: "down"}
 	fault := generateFaultOnCreation(node, cond, cm)
 	assert.NotNil(t, fault)
-	assert.Equal(t, NodeNotReady, fault.Spec.MonitorId)
+	assert.Equal(t, commonfaults.NodeNotReady, fault.Spec.MonitorId)
 
 	// No matching config -> nil.
 	assert.Nil(t, generateFaultOnCreation(node, cond, map[string]*FaultConfig{}))

@@ -85,6 +85,10 @@ func (s *Server) init() error {
 		klog.ErrorS(err, "failed to setup resource controllers")
 		return err
 	}
+	if err = alerting.SetupFaultEngine(s.ctrlManager.ctx, s.ctrlManager.ctrlManager); err != nil {
+		klog.ErrorS(err, "failed to setup the fault engine")
+		return err
+	}
 	if err = ops_job.SetupOpsJobs(s.ctrlManager.ctx, s.ctrlManager.ctrlManager); err != nil {
 		klog.ErrorS(err, "failed to setup ops-job controllers")
 		return err

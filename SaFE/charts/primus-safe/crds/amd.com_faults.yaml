@@ -45,6 +45,13 @@ spec:
               action:
                 description: Handling actions for the fault. e.g. reboot,taint
                 type: string
+              checkIds:
+                description: CheckIds are the checks of the node-agent among the signals
+                  that have held, by which failover knows the Fault.
+                items:
+                  type: string
+                type: array
+                x-kubernetes-list-type: set
               isAutoRepairEnabled:
                 description: Whether the fault is auto repaired or not. default true
                 type: boolean
@@ -52,7 +59,8 @@ spec:
                 description: Fault message
                 type: string
               monitorId:
-                description: The id used by NodeAgent for monitoring.
+                description: The id used by NodeAgent for monitoring. For a Fault
+                  of a FaultRule it is the rule's ID.
                 type: string
               node:
                 description: Node information related to the fault
@@ -69,77 +77,103 @@ spec:
                 type: object
               notIsolatedReason:
                 description: |-
-                  NotIsolatedReason is why a Fault from alerts has no action. It is decided when the Fault is made, or when a
-                  person stops it, and not again: the node is not isolated later on its own.
+                  NotIsolatedReason is why a Fault of a FaultRule has no action. It is worked out again as the rule, its signals and
+                  the isolated nodes change.
+                type: string
+              rule:
+                description: Rule is the FaultRule.
                 type: string
               severity:
-                description: Severity is the AlertRule's, for a Fault from alerts.
+                description: Severity is the FaultRule's.
                 type: string
               source:
-                description: Source is alert for a Fault from alerts, and empty for
-                  the others.
+                description: Source is rule for a Fault of a FaultRule, and empty
+                  for the others.
                 type: string
               stoppedAt:
                 format: date-time
                 type: string
               stoppedBy:
                 description: |-
-                  StoppedBy is who stopped a Fault from alerts while they were firing, and StoppedAt when. The Fault stays until
-                  they resolve, so they do not make another.
+                  StoppedBy is who stopped a Fault of a FaultRule while its signals held, and StoppedAt when. The Fault stays until
+                  they are gone, so they do not make another.
                 type: string
             required:
             - monitorId
             type: object
           status:
             properties:
-              alertCount:
-                format: int32
-                type: integer
-              alerts:
-                description: Alerts are the alerts of a Fault from alerts, at most
-                  50; AlertCount counts the others too.
-                items:
-                  description: FaultAlert is an alert of a Fault.
-                  properties:
-                    id:
-                      description: 'ID is the alert''s id in the alert center: <cluster>.<object
-                        name without its prefix>.'
-                      type: string
-                    resolvedAt:
-                      description: ResolvedAt is when it resolved; empty while it
-                        fires, and while it is stale.
-                      format: date-time
-                      type: string
-                    stale:
-                      description: |-
-                        Stale is set while the alert is over only because its source stopped reporting it, or because its object went
-                        before it resolved, neither of which is a recovery.
-                      type: boolean
-                    startsAt:
-                      description: StartsAt is when its last firing began.
-                      format: date-time
-                      type: string
-                  required:
-                  - id
-                  - startsAt
-                  type: object
-                type: array
-                x-kubernetes-list-map-keys:
-                - id
-                x-kubernetes-list-type: map
-              notifiedAt:
-                description: |-
-                  NotifiedAt is when the rule's channels were told that a limit kept the node from being isolated, or that only
-                  stale alerts keep it isolated.
+              endReason:
+                description: 'EndReason is why the Fault ended: Recovered, Stopped
+                  or RuleDisabled. It is written before the object is deleted.'
+                type: string
+              isolatedAt:
+                description: IsolatedAt is when the node was last isolated, and ReleasedAt
+                  when it was released.
                 format: date-time
+                type: string
+              isolationSource:
+                description: IsolationSource is the signal the node is isolated for,
+                  or would be.
                 type: string
               phase:
                 description: The status of fault, e.g. Succeeded, Failed
                 type: string
               recoveredAt:
-                description: RecoveredAt is since when every alert has been resolved.
+                description: RecoveredAt is since when every signal has been gone.
                 format: date-time
                 type: string
+              releasedAt:
+                format: date-time
+                type: string
+              signals:
+                description: Signals are the signals of a Fault of a FaultRule that
+                  have held.
+                items:
+                  description: FaultSignal is a signal of a FaultRule that has held
+                    during the Fault.
+                  properties:
+                    active:
+                      description: Active is set while the signal holds, or while
+                        it cannot be seen after it held.
+                      type: boolean
+                    alerts:
+                      description: Alerts are the names of the data plane's Alerts
+                        the signal is active for, at most 20.
+                      items:
+                        type: string
+                      type: array
+                      x-kubernetes-list-type: set
+                    endsAt:
+                      description: EndsAt is when it was gone; empty while it is active.
+                      format: date-time
+                      type: string
+                    kind:
+                      description: Kind is metric, log, nodeCondition or failureCause.
+                      type: string
+                    lost:
+                      description: Lost is set while an active signal is not reported
+                        any more, which is not a recovery.
+                      type: boolean
+                    message:
+                      type: string
+                    source:
+                      description: Source is the name of the signal in the rule.
+                      type: string
+                    startsAt:
+                      description: StartsAt is when it last began to hold.
+                      format: date-time
+                      type: string
+                  required:
+                  - active
+                  - kind
+                  - source
+                  - startsAt
+                  type: object
+                type: array
+                x-kubernetes-list-map-keys:
+                - source
+                x-kubernetes-list-type: map
               updateTime:
                 description: The last update time of fault
                 format: date-time

@@ -26,6 +26,14 @@ var (
 		SET phase = :phase,
 		    update_time = :update_time,
 		    deletion_time = :deletion_time,
+		    message = :message,
+		    action = :action,
+		    is_auto_repaired = :is_auto_repaired,
+		    source = :source,
+		    severity = :severity,
+		    rule = :rule,
+		    subject_kind = :subject_kind,
+		    subject_name = :subject_name,
 		    detail = :detail 
 		WHERE uid = :uid`, TFault)
 	deleteFaultCmd = fmt.Sprintf(`DELETE FROM %s WHERE uid = $1`, TFault)

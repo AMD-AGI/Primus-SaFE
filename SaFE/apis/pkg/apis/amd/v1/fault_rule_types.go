@@ -10,6 +10,7 @@ import (
 	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/labels"
 )
 
 const (
@@ -330,6 +331,18 @@ func (o *FaultRuleOverride) applyTo(spec *FaultRuleSpec) {
 	}
 }
 
+// SelectsCluster reports whether the rule applies to a cluster that is not being deleted.
+func (r *FaultRule) SelectsCluster(cluster *Cluster) bool {
+	if !cluster.DeletionTimestamp.IsZero() || cluster.IsInDeletion() {
+		return false
+	}
+	if r.Spec.Clusters.Selector == nil {
+		return slices.Contains(r.Spec.Clusters.Names, cluster.Name)
+	}
+	selector, err := metav1.LabelSelectorAsSelector(r.Spec.Clusters.Selector)
+	return err == nil && selector.Matches(labels.Set(cluster.Labels))
+}
+
 // Source is the signal of a name, nil when the rule has none of it.
 func (s *FaultRuleSpec) Source(name string) *FaultSource {
 	for i := range s.Sources {
@@ -355,6 +368,25 @@ func (s *FaultRuleSpec) RecoverWait() (time.Duration, bool) {
 		return d, true
 	}
 	return DefaultRecoverAfter, true
+}
+
+// Kind is the kind of the signal, as a Fault records it.
+func (s *FaultSource) Kind() string {
+	switch {
+	case s.Metric != nil:
+		return FaultSignalMetric
+	case s.Log != nil:
+		return FaultSignalLog
+	case s.NodeCondition != nil:
+		return FaultSignalNodeCondition
+	default:
+		return FaultSignalFailureCause
+	}
+}
+
+// IsKubernetes reports whether the condition is one of Kubernetes' own.
+func (c *NodeConditionSource) IsKubernetes() bool {
+	return c != nil && c.Type != "" && c.Type != NodeConditionGPUMissing
 }
 
 // Wants is the action the signal asks for now: none while it is only observed.

@@ -9,6 +9,7 @@ import (
 	"context"
 	"fmt"
 	"reflect"
+	"slices"
 	"strings"
 	"time"
 
@@ -137,7 +138,10 @@ func (r *FailoverReconciler) handleFaultEvent() handler.EventHandler {
 		if fault.Status.Phase != v1.FaultPhaseSucceeded || fault.Spec.Node == nil {
 			return false
 		}
-		return isMonitorIdExists(r.failoverConfigs, strings.ToLower(fault.Spec.MonitorId))
+		// The checks of the node-agent that a FaultRule takes in are known by their own IDs.
+		return slices.ContainsFunc(append([]string{fault.Spec.MonitorId}, fault.Spec.CheckIds...), func(id string) bool {
+			return isMonitorIdExists(r.failoverConfigs, strings.ToLower(id))
+		})
 	}
 	return handler.Funcs{
 		CreateFunc: func(ctx context.Context, evt event.CreateEvent, q v1.RequestWorkQueue) {
@@ -150,6 +154,11 @@ func (r *FailoverReconciler) handleFaultEvent() handler.EventHandler {
 		UpdateFunc: func(ctx context.Context, evt event.UpdateEvent, q v1.RequestWorkQueue) {
 			fault, ok := evt.ObjectNew.(*v1.Fault)
 			if !ok || !check(fault) {
+				return
+			}
+			// A fault of a FaultRule is written as its signals change. It starts failover once: its node need not be
+			// isolated, and a workload that came back to it would be moved at every write.
+			if old, ok := evt.ObjectOld.(*v1.Fault); ok && fault.IsFromRule() && check(old) {
 				return
 			}
 			r.handleFaultEventImpl(ctx, fault, q)

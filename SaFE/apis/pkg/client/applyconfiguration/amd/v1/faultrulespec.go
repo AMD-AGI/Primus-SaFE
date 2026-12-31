@@ -29,7 +29,7 @@ type FaultRuleSpecApplyConfiguration struct {
 	RecoverAfter *string                              `json:"recoverAfter,omitempty"`
 	Notification *FaultNotificationApplyConfiguration `json:"notification,omitempty"`
 	// ID names the node's taint, the rule's name when left out. The rules for Kubernetes' node conditions keep the IDs
-	// from before there were rules, so the taints keep their names.
+	// from before there were rules, so the taints keep their names. No two rules share one.
 	ID *string `json:"id,omitempty"`
 	// Overrides are local changes for some clusters. An upgrade of the chart does not touch them.
 	Overrides []FaultRuleOverrideApplyConfiguration `json:"overrides,omitempty"`

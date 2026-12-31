@@ -18,14 +18,17 @@ type FaultStatusApplyConfiguration struct {
 	Phase *amdv1.FaultPhase `json:"phase,omitempty"`
 	// The last update time of fault
 	UpdateTime *metav1.Time `json:"updateTime,omitempty"`
-	// Alerts are the alerts of a Fault from alerts, at most 50; AlertCount counts the others too.
-	Alerts     []FaultAlertApplyConfiguration `json:"alerts,omitempty"`
-	AlertCount *int32                         `json:"alertCount,omitempty"`
-	// RecoveredAt is since when every alert has been resolved.
+	// Signals are the signals of a Fault of a FaultRule that have held.
+	Signals []FaultSignalApplyConfiguration `json:"signals,omitempty"`
+	// RecoveredAt is since when every signal has been gone.
 	RecoveredAt *metav1.Time `json:"recoveredAt,omitempty"`
-	// NotifiedAt is when the rule's channels were told that a limit kept the node from being isolated, or that only
-	// stale alerts keep it isolated.
-	NotifiedAt *metav1.Time `json:"notifiedAt,omitempty"`
+	// IsolationSource is the signal the node is isolated for, or would be.
+	IsolationSource *string `json:"isolationSource,omitempty"`
+	// IsolatedAt is when the node was last isolated, and ReleasedAt when it was released.
+	IsolatedAt *metav1.Time `json:"isolatedAt,omitempty"`
+	ReleasedAt *metav1.Time `json:"releasedAt,omitempty"`
+	// EndReason is why the Fault ended: Recovered, Stopped or RuleDisabled. It is written before the object is deleted.
+	EndReason *string `json:"endReason,omitempty"`
 }
 
 // FaultStatusApplyConfiguration constructs a declarative configuration of the FaultStatus type for use with
@@ -50,24 +53,16 @@ func (b *FaultStatusApplyConfiguration) WithUpdateTime(value metav1.Time) *Fault
 	return b
 }
 
-// WithAlerts adds the given value to the Alerts field in the declarative configuration
+// WithSignals adds the given value to the Signals field in the declarative configuration
 // and returns the receiver, so that objects can be build by chaining "With" function invocations.
-// If called multiple times, values provided by each call will be appended to the Alerts field.
-func (b *FaultStatusApplyConfiguration) WithAlerts(values ...*FaultAlertApplyConfiguration) *FaultStatusApplyConfiguration {
+// If called multiple times, values provided by each call will be appended to the Signals field.
+func (b *FaultStatusApplyConfiguration) WithSignals(values ...*FaultSignalApplyConfiguration) *FaultStatusApplyConfiguration {
 	for i := range values {
 		if values[i] == nil {
-			panic("nil value passed to WithAlerts")
+			panic("nil value passed to WithSignals")
 		}
-		b.Alerts = append(b.Alerts, *values[i])
+		b.Signals = append(b.Signals, *values[i])
 	}
-	return b
-}
-
-// WithAlertCount sets the AlertCount field in the declarative configuration to the given value
-// and returns the receiver, so that objects can be built by chaining "With" function invocations.
-// If called multiple times, the AlertCount field is set to the value of the last call.
-func (b *FaultStatusApplyConfiguration) WithAlertCount(value int32) *FaultStatusApplyConfiguration {
-	b.AlertCount = &value
 	return b
 }
 
@@ -79,10 +74,34 @@ func (b *FaultStatusApplyConfiguration) WithRecoveredAt(value metav1.Time) *Faul
 	return b
 }
 
-// WithNotifiedAt sets the NotifiedAt field in the declarative configuration to the given value
+// WithIsolationSource sets the IsolationSource field in the declarative configuration to the given value
 // and returns the receiver, so that objects can be built by chaining "With" function invocations.
-// If called multiple times, the NotifiedAt field is set to the value of the last call.
-func (b *FaultStatusApplyConfiguration) WithNotifiedAt(value metav1.Time) *FaultStatusApplyConfiguration {
-	b.NotifiedAt = &value
+// If called multiple times, the IsolationSource field is set to the value of the last call.
+func (b *FaultStatusApplyConfiguration) WithIsolationSource(value string) *FaultStatusApplyConfiguration {
+	b.IsolationSource = &value
+	return b
+}
+
+// WithIsolatedAt sets the IsolatedAt field in the declarative configuration to the given value
+// and returns the receiver, so that objects can be built by chaining "With" function invocations.
+// If called multiple times, the IsolatedAt field is set to the value of the last call.
+func (b *FaultStatusApplyConfiguration) WithIsolatedAt(value metav1.Time) *FaultStatusApplyConfiguration {
+	b.IsolatedAt = &value
+	return b
+}
+
+// WithReleasedAt sets the ReleasedAt field in the declarative configuration to the given value
+// and returns the receiver, so that objects can be built by chaining "With" function invocations.
+// If called multiple times, the ReleasedAt field is set to the value of the last call.
+func (b *FaultStatusApplyConfiguration) WithReleasedAt(value metav1.Time) *FaultStatusApplyConfiguration {
+	b.ReleasedAt = &value
+	return b
+}
+
+// WithEndReason sets the EndReason field in the declarative configuration to the given value
+// and returns the receiver, so that objects can be built by chaining "With" function invocations.
+// If called multiple times, the EndReason field is set to the value of the last call.
+func (b *FaultStatusApplyConfiguration) WithEndReason(value string) *FaultStatusApplyConfiguration {
+	b.EndReason = &value
 	return b
 }
