@@ -12,6 +12,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	"github.com/AMD-AIG-AIMA/SAFE/apiserver/pkg/extauth"
 	"github.com/AMD-AIG-AIMA/SAFE/apiserver/pkg/handlers/authority"
 	apiutils "github.com/AMD-AIG-AIMA/SAFE/apiserver/pkg/utils"
 	"github.com/AMD-AIG-AIMA/SAFE/common/pkg/common"
@@ -33,8 +34,9 @@ func Authorize(_ ...string) gin.HandlerFunc {
 			return
 		}
 		// Writes carry the Audit middleware; reads made with a delegated token are
-		// recorded here so that a party acting for a user always leaves a trace.
-		if authority.IsDelegatedRequest(c) && c.Request.Method == http.MethodGet {
+		// recorded here so that a party acting for a user always leaves a trace. The
+		// log searches of a workload are reads that are a POST.
+		if authority.IsDelegatedRequest(c) && (c.Request.Method == http.MethodGet || extauth.WorkloadLogSearch(c.Request)) {
 			start, returned := time.Now(), false
 			// Deferred: a proxied read whose client goes away ends in a panic (http.ErrAbortHandler).
 			defer func() {

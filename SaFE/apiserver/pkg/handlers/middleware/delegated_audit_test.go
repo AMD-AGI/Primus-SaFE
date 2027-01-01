@@ -103,6 +103,28 @@ func TestDelegatedGetIsAudited(t *testing.T) {
 	}
 }
 
+// TestDelegatedLogSearchIsAudited covers the reads of a workload's logs, which are a POST: one record without the body
+// for a delegated token, and none for a direct login.
+func TestDelegatedLogSearchIsAudited(t *testing.T) {
+	e, ch := delegatedChain(t)
+	for _, route := range []string{"/logs", "/events", "/logs/:doc/context"} {
+		e.POST("/api/v1/workloads/:name"+route, Authorize(), func(c *gin.Context) { c.Status(http.StatusOK) })
+	}
+	for _, path := range []string{"/api/v1/workloads/w1/logs", "/api/v1/workloads/w1/events", "/api/v1/workloads/w1/logs/d1/context"} {
+		require.Equal(t, http.StatusOK, call(e, http.MethodPost, path, "delegated").Code, path)
+		require.Len(t, ch, 1, path)
+		row := <-ch
+		require.Equal(t, path, row.RequestPath)
+		require.Equal(t, "read", row.Action.String)
+		require.Equal(t, "alice-id", row.UserId)
+		require.Equal(t, "svc-bot", row.ActorClientId.String)
+		require.Equal(t, "jti-7", row.TokenJti.String)
+		require.False(t, row.RequestBody.Valid, "reads are recorded without bodies")
+		require.Equal(t, http.StatusOK, call(e, http.MethodPost, path, "direct").Code, path)
+		require.Len(t, ch, 0, path)
+	}
+}
+
 func TestDelegatedWriteCarriesActor(t *testing.T) {
 	e, ch := delegatedChain(t)
 	require.Equal(t, http.StatusCreated, call(e, http.MethodPost, "/api/v1/workloads", "delegated").Code)

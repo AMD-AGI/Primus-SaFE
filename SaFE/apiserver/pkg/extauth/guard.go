@@ -194,15 +194,17 @@ func interactiveRoute(urlPath string) bool {
 
 // ReadOnly reports whether a request only reads. The HTTP method is not enough: a GET
 // that upgrades into a shell reads nothing. A request is read-only when its method is
-// GET or HEAD and it is not Interactive, or when it is one of the two operations-agent
+// GET or HEAD and it is not Interactive, when it is one of the two operations-agent
 // ops-read POSTs (the handler still refuses every caller that is not in
-// ops_agent.client_ids). Match the raw URL path as the router does (see ModelCall): do
-// not Clean, or a path with ".." under a catch-all proxy can look like /clusters/.../ops-read.
+// ops_agent.client_ids), or when it is a log search of a workload, which is a POST for its
+// body and needs the right to get the workload. Match the raw URL path as the router does
+// (see ModelCall): do not Clean, or a path with ".." under a catch-all proxy can look like
+// /clusters/.../ops-read.
 func ReadOnly(r *http.Request) bool {
 	if r.Method == http.MethodPost && isOpsReadPath(r.URL.Path) {
 		return true
 	}
-	return (r.Method == http.MethodGet || r.Method == http.MethodHead) && !Interactive(r)
+	return (r.Method == http.MethodGet || r.Method == http.MethodHead || WorkloadLogSearch(r)) && !Interactive(r)
 }
 
 // isOpsReadPath reports whether path is exactly /api/v1/clusters/<name>/ops-read or
@@ -213,6 +215,28 @@ func isOpsReadPath(p string) bool {
 		return false
 	}
 	return segs[2] == "clusters" || segs[2] == "nodes"
+}
+
+// WorkloadLogSearch reports whether the request searches the logs or events of a workload: a POST to exactly
+// /api/v1/workloads/<name>/logs, /api/v1/workloads/<name>/events or
+// /api/v1/workloads/<name>/logs/<doc>/context (no dot-segments).
+func WorkloadLogSearch(r *http.Request) bool {
+	segs := strings.Split(strings.TrimPrefix(r.URL.Path, "/"), "/")
+	if r.Method != http.MethodPost || len(segs) < 5 || segs[0] != "api" || segs[1] != "v1" || segs[2] != "workloads" {
+		return false
+	}
+	for _, seg := range segs {
+		if seg == "" || seg == "." || seg == ".." {
+			return false
+		}
+	}
+	switch len(segs) {
+	case 5:
+		return segs[4] == "logs" || segs[4] == "events"
+	case 7:
+		return segs[4] == "logs" && segs[6] == "context"
+	}
+	return false
 }
 
 // ModelCall reports whether a request calls a model through the LLM proxy, or lists the
