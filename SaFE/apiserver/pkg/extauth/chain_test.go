@@ -282,6 +282,8 @@ func TestScopeAllows(t *testing.T) {
 		{"read: stored logs of a workload", []string{ScopeRead}, http.MethodPost, "/api/v1/workloads/w1/logs", nil, true},
 		{"read: events of a workload", []string{ScopeRead}, http.MethodPost, "/api/v1/workloads/w1/events", nil, true},
 		{"read: log context of a workload", []string{ScopeRead}, http.MethodPost, "/api/v1/workloads/w1/logs/d1/context", nil, true},
+		{"read: stored logs with a WebSocket upgrade", []string{ScopeRead}, http.MethodPost, "/api/v1/workloads/w1/logs", upgrade, false},
+		{"read: events with an upgrade token", []string{ScopeRead}, http.MethodPost, "/api/v1/workloads/w1/events", http.Header{"Connection": {"keep-alive, Upgrade"}}, false},
 		{"read: log download", []string{ScopeRead}, http.MethodPost, "/api/v1/workloads/w1/logs/download", nil, false},
 		{"read: runner controller logs", []string{ScopeRead}, http.MethodPost, "/api/v1/workloads/w1/arclogs", nil, false},
 		{"read: logs with another method", []string{ScopeRead}, http.MethodDelete, "/api/v1/workloads/w1/logs", nil, false},

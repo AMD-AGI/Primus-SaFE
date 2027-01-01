@@ -201,10 +201,10 @@ func interactiveRoute(urlPath string) bool {
 // (see ModelCall): do not Clean, or a path with ".." under a catch-all proxy can look like
 // /clusters/.../ops-read.
 func ReadOnly(r *http.Request) bool {
-	if r.Method == http.MethodPost && (isOpsReadPath(r.URL.Path) || isWorkloadLogPath(r.URL.Path)) {
+	if r.Method == http.MethodPost && isOpsReadPath(r.URL.Path) {
 		return true
 	}
-	return (r.Method == http.MethodGet || r.Method == http.MethodHead) && !Interactive(r)
+	return (r.Method == http.MethodGet || r.Method == http.MethodHead || WorkloadLogSearch(r)) && !Interactive(r)
 }
 
 // isOpsReadPath reports whether path is exactly /api/v1/clusters/<name>/ops-read or
@@ -217,11 +217,12 @@ func isOpsReadPath(p string) bool {
 	return segs[2] == "clusters" || segs[2] == "nodes"
 }
 
-// isWorkloadLogPath reports whether path is exactly /api/v1/workloads/<name>/logs,
-// /api/v1/workloads/<name>/events or /api/v1/workloads/<name>/logs/<doc>/context (no dot-segments).
-func isWorkloadLogPath(p string) bool {
-	segs := strings.Split(strings.TrimPrefix(p, "/"), "/")
-	if len(segs) < 5 || segs[0] != "api" || segs[1] != "v1" || segs[2] != "workloads" {
+// WorkloadLogSearch reports whether the request searches the logs or events of a workload: a POST to exactly
+// /api/v1/workloads/<name>/logs, /api/v1/workloads/<name>/events or
+// /api/v1/workloads/<name>/logs/<doc>/context (no dot-segments).
+func WorkloadLogSearch(r *http.Request) bool {
+	segs := strings.Split(strings.TrimPrefix(r.URL.Path, "/"), "/")
+	if r.Method != http.MethodPost || len(segs) < 5 || segs[0] != "api" || segs[1] != "v1" || segs[2] != "workloads" {
 		return false
 	}
 	for _, seg := range segs {
