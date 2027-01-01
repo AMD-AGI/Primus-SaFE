@@ -279,6 +279,19 @@ func TestScopeAllows(t *testing.T) {
 		{"read: ops-read suffix on a proxy path", []string{ScopeRead}, http.MethodPost, "/api/v1/llm-proxy/v1/ops-read", nil, false},
 		{"read: ops-read under an unrelated resource", []string{ScopeRead}, http.MethodPost, "/api/v1/workloads/w1/ops-read", nil, false},
 		{"llm: ops-read", []string{ScopeLLM}, http.MethodPost, "/api/v1/clusters/c1/ops-read", nil, false},
+		{"read: stored logs of a workload", []string{ScopeRead}, http.MethodPost, "/api/v1/workloads/w1/logs", nil, true},
+		{"read: events of a workload", []string{ScopeRead}, http.MethodPost, "/api/v1/workloads/w1/events", nil, true},
+		{"read: log context of a workload", []string{ScopeRead}, http.MethodPost, "/api/v1/workloads/w1/logs/d1/context", nil, true},
+		{"read: log download", []string{ScopeRead}, http.MethodPost, "/api/v1/workloads/w1/logs/download", nil, false},
+		{"read: runner controller logs", []string{ScopeRead}, http.MethodPost, "/api/v1/workloads/w1/arclogs", nil, false},
+		{"read: logs with another method", []string{ScopeRead}, http.MethodDelete, "/api/v1/workloads/w1/logs", nil, false},
+		{"read: logs of a service", []string{ScopeRead}, http.MethodPost, "/api/v1/service/s1/logs", nil, false},
+		{"read: logs path tricks", []string{ScopeRead}, http.MethodPost, "/api/v1/workloads/../logs", nil, false},
+		{"read: logs without a workload", []string{ScopeRead}, http.MethodPost, "/api/v1/workloads//logs", nil, false},
+		{"read: context path tricks", []string{ScopeRead}, http.MethodPost, "/api/v1/workloads/w1/logs/../context", nil, false},
+		{"read: logs via llm-proxy dot segments", []string{ScopeRead}, http.MethodPost, "/api/v1/llm-proxy/v1/../../workloads/w1/logs", nil, false},
+		{"read: logs with a trailing slash", []string{ScopeRead}, http.MethodPost, "/api/v1/workloads/w1/logs/", nil, false},
+		{"llm: stored logs of a workload", []string{ScopeLLM}, http.MethodPost, "/api/v1/workloads/w1/logs", nil, false},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			r := httptest.NewRequest(tt.method, tt.path, nil)
